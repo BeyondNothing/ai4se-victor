@@ -78,6 +78,15 @@ export interface BoardTaskItem {
   last_run_id: string;
   run_status: string;
   stuck_node: string;
+  /** 当前正在执行的节点 ID（运行时） */
+  current_node?: string;
+  /** 已完成节点 ID 列表 */
+  completed_nodes?: string[];
+  done_count?: number;
+  total_nodes?: number;
+  progress_percent?: number;
+  started_at?: string;
+  updated_at?: string;
   error: string;
   qa_status: string;
   confidence: number | null;
@@ -163,6 +172,9 @@ export interface AiToolOption {
 export interface SystemConfig {
   default_tool: string;
   available_tools: AiToolOption[];
+  /** 掩码后的 Webhook，用于展示 */
+  feishu_webhook_masked?: string;
+  feishu_webhook_configured?: boolean;
 }
 
 export interface NodeRuntimeRow {
@@ -272,10 +284,15 @@ export type RuleDirCatalogItem = RuleSetItem;
 export const workflowApi = {
   getSystemInfo: () => rawFetch<SystemInfo>('/api/system/info'),
   getSystemConfig: () => rawFetch<SystemConfig>('/api/system/config'),
-  updateSystemConfig: (body: { default_tool: string }) =>
+  updateSystemConfig: (body: { default_tool?: string; feishu_webhook?: string }) =>
     rawFetch<SystemConfig>('/api/system/config', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  testFeishuWebhook: (feishu_webhook: string) =>
+    rawFetch<{ ok: boolean; message: string }>('/api/settings/feishu/test', {
+      method: 'POST',
+      body: JSON.stringify({ feishu_webhook }),
     }),
   getNodeSettings: (projectId?: string) => {
     const q = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';

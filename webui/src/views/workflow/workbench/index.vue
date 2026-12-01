@@ -42,7 +42,9 @@ import NodePipeline from './NodePipeline.vue';
 import QaQualityPanel from './QaQualityPanel.vue';
 import { useWorkbench } from './use-workbench';
 
+/** 默认 Tab：有执行记录 → 流水线；纯新任务 → 任务配置 */
 const activeTab = ref('config');
+
 const prdPickerOpen = ref(false);
 const projectRootPickerOpen = ref(false);
 const importRootPickerOpen = ref(false);
@@ -120,7 +122,6 @@ const {
   artifactNodeOptions,
   artifactPreview,
   artifactPreviewOpen,
-  boardLoading,
   canCancelSelected,
   canRetrySelected,
   cancelSelectedRun,
@@ -150,7 +151,6 @@ const {
   historyTaskOptions,
   loading,
   loadSidebarArtifact,
-  loadTaskBoard,
   onProjectImportFile,
   openProjectImportModal,
   projectImportForm,
@@ -173,6 +173,7 @@ const {
   projects,
   qaBadge,
   refreshAll,
+  requirementChangedWithArtifacts,
   resumeFromNode,
   retrySelectedRun,
   runSingleNode,
@@ -203,13 +204,25 @@ const {
   systemInfo,
   submitProject,
   submitTask,
-  taskBoard,
   taskInsights,
   taskModalOpen,
   taskNameInput,
   taskRunStatus,
   tasks,
 } = useWorkbench();
+
+/** 切任务（或该任务的 run 变化）时，按有无执行记录决定默认 Tab */
+watch(
+  () => [selectedTaskId.value, selectedRun.value?.run_id] as const,
+  ([taskId]) => {
+    if (!taskId) {
+      activeTab.value = 'config';
+      return;
+    }
+    activeTab.value = selectedRun.value?.run_id ? 'pipeline' : 'config';
+  },
+  { immediate: true },
+);
 
 const logFilterOptions = [
   { label: '全部', value: 'all' },
@@ -235,18 +248,6 @@ function qaTagText(status: string) {
 }
 
 
-const boardBucketMeta: Array<{
-  key: 'stuck' | 'awaiting' | 'ready' | 'running' | 'other';
-  title: string;
-  color: string;
-}> = [
-  { key: 'stuck', title: '卡住', color: 'error' },
-  { key: 'awaiting', title: '待确认', color: 'warning' },
-  { key: 'ready', title: '可发布', color: 'success' },
-  { key: 'running', title: '运行中', color: 'processing' },
-  { key: 'other', title: '其他', color: 'default' },
-];
-
 /** 节点流用：状态 + 是否有产物 */
 const pipelineNodes = computed(() =>
   nodeStatuses.value.map((node) => ({
@@ -256,6 +257,9 @@ const pipelineNodes = computed(() =>
     artifact: node.artifact || '',
   })),
 );
+
+/** 任务名称创建后不可改：任务名即产出目录名 */
+const taskNameLocked = computed(() => Boolean(selectedTaskId.value));
 
 const selectedPipelineNode = computed(
   () => pipelineNodes.value.find((n) => n.id === highlightedNodeId.value) || null,
@@ -281,6 +285,13 @@ const sidebarNodeName = computed(() => {
   return pipelineNodes.value.find((n) => n.id === nodeId)?.name || nodeId;
 });
 
+/** 弹窗里的节点中文名（含对比模式） */
+const previewNodeName = computed(() => {
+  const nodeId = artifactPreview.nodeId;
+  if (!nodeId) return '';
+  return pipelineNodes.value.find((n) => n.id === nodeId)?.name || nodeId;
+});
+
 const NODE_STATUS_TEXT: Record<string, string> = {
   completed: '已完成',
   running: '运行中',
@@ -293,17 +304,37 @@ function nodeStatusText(status: string) {
   return NODE_STATUS_TEXT[status] || status;
 }
 
-/** 点节点：右侧默认展示产物；传空字符串则回到「全部产物」清单 */
+/** 清单里点产物：只弹窗，不改变右侧侧栏与节点选中状态 */
+async function openArtifactModal(nodeId: string) {
+  await previewArtifact(nodeId, { modal: true, sidebar: false });
+}
+
+/** 只清空右侧预览回到全部产物，不影响左侧节点选中 */
+function clearSidebarPreview() {
+  sidebarNodeId.value = '';
+  sidebarPreview.nodeId = '';
+  sidebarPreview.content = '';
+  sidebarPreview.path = '';
+  sidebarPreview.error = '';
+  sidebarPreview.truncated = false;
+}
+
+/** 左侧叉号：取消选中节点 + 清空右侧预览 */
+function clearNodeSelection() {
+  highlightedNodeId.value = '';
+  clearSidebarPreview();
+}
+
+/** 点节点：右侧展示该节点产物。空字符串 → 清空右侧预览但保留节点选中 */
 async function onPipelineNodeSelect(nodeId: string) {
+  if (!nodeId) {
+    clearSidebarPreview();
+    return;
+  }
   highlightedNodeId.value = nodeId;
   const node = pipelineNodes.value.find((n) => n.id === nodeId);
   if (!node?.artifact) {
-    sidebarNodeId.value = '';
-    sidebarPreview.nodeId = '';
-    sidebarPreview.content = '';
-    sidebarPreview.path = '';
-    sidebarPreview.error = '';
-    sidebarPreview.truncated = false;
+    clearSidebarPreview();
     return;
   }
   await loadSidebarArtifact(nodeId);
@@ -793,6 +824,7 @@ async function onViewRun(runId: string) {
                         <Form.Item label="任务名称" class="mb-0">
                           <Input
                             v-model:value="form.taskName"
+                            :disabled="taskNameLocked"
                             placeholder="任务标识名"
                           />
                         </Form.Item>
@@ -871,7 +903,20 @@ async function onViewRun(runId: string) {
                     title="需求文本"
                   >
                     <template #extra>
-                      <span class="text-xs opacity-40">PRD 为空时使用</span>
+                      <span
+                        :class="
+                          requirementChangedWithArtifacts
+                            ? 'font-medium text-amber-600 dark:text-amber-400'
+                            : 'opacity-40'
+                        "
+                        class="text-xs"
+                      >
+                        {{
+                          requirementChangedWithArtifacts
+                            ? '需求已修改，执行将清空产物重跑'
+                            : 'PRD 为空时使用'
+                        }}
+                      </span>
                     </template>
                     <Input.TextArea
                       v-model:value="form.requirement"
@@ -886,9 +931,15 @@ async function onViewRun(runId: string) {
                   <span class="text-xs opacity-40">
                     {{ systemInfo?.os_name || '—' }} · 就绪
                   </span>
-                  <Button :loading="loading" size="large" type="primary" @click="startRun()">
+                  <Button
+                    :danger="requirementChangedWithArtifacts"
+                    :loading="loading"
+                    size="large"
+                    type="primary"
+                    @click="startRun()"
+                  >
                     <IconifyIcon class="mr-1.5" icon="lucide:play" />
-                    执行任务
+                    {{ requirementChangedWithArtifacts ? '全新重跑' : '执行任务' }}
                   </Button>
                 </div>
               </div>
@@ -942,7 +993,7 @@ async function onViewRun(runId: string) {
                           @click="previewArtifact(selectedPipelineNode.id, { modal: true })"
                         >
                           <IconifyIcon class="mr-1" icon="lucide:maximize-2" />
-                          弹窗查看
+                          产物查看
                         </Button>
                         <Button
                           v-if="selectedPipelineNode.artifact"
@@ -966,7 +1017,7 @@ async function onViewRun(runId: string) {
                         >
                           只跑一步
                         </Button>
-                        <Button size="small" type="text" @click="highlightedNodeId = ''">
+                        <Button size="small" type="text" @click="clearNodeSelection()">
                           <IconifyIcon icon="lucide:x" />
                         </Button>
                       </Space>
@@ -1058,7 +1109,7 @@ async function onViewRun(runId: string) {
                         v-if="sidebarPreview.nodeId"
                         size="small"
                         type="link"
-                        @click="onPipelineNodeSelect('')"
+                        @click="clearSidebarPreview()"
                       >
                         返回列表
                       </Button>
@@ -1121,7 +1172,7 @@ async function onViewRun(runId: string) {
                         v-if="artifactItems.length"
                         class="mb-2 flex shrink-0 items-center gap-2 text-[11px] opacity-50"
                       >
-                        全部产物 {{ artifactItems.length }} 个 · 点击查看
+                        全部产物 {{ artifactItems.length }} 个 · 点击弹窗查看
                       </div>
                       <div
                         v-if="artifactItems.length"
@@ -1132,7 +1183,7 @@ async function onViewRun(runId: string) {
                           :key="item.nodeId"
                           class="artifact-item"
                           type="button"
-                          @click="onPipelineNodeSelect(item.nodeId)"
+                          @click="openArtifactModal(item.nodeId)"
                         >
                           <IconifyIcon
                             class="artifact-item__icon"
@@ -1168,70 +1219,6 @@ async function onViewRun(runId: string) {
                 @approve="approveQa"
                 @preview="(nodeId) => previewArtifact(nodeId, { modal: true })"
               />
-            </Tabs.TabPane>
-
-            <Tabs.TabPane key="board" tab="优先级看板">
-              <div class="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pr-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <Button
-                    :disabled="!selectedProjectId"
-                    :loading="boardLoading"
-                    size="small"
-                    @click="loadTaskBoard"
-                  >
-                    刷新看板
-                  </Button>
-                  <span class="text-xs opacity-45">
-                    卡住 / 待确认 / 可发布 / 运行中（当前项目）
-                  </span>
-                </div>
-                <Empty
-                  v-if="!taskBoard"
-                  description="选择项目后刷新看板"
-                />
-                <div
-                  v-else
-                  class="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
-                >
-                  <Card
-                    v-for="bucket in boardBucketMeta"
-                    :key="bucket.key"
-                    size="small"
-                    :title="`${bucket.title} (${taskBoard.counts[bucket.key] || 0})`"
-                  >
-                    <div
-                      v-if="!(taskBoard.buckets[bucket.key] || []).length"
-                      class="text-xs opacity-40"
-                    >
-                      暂无
-                    </div>
-                    <div
-                      v-for="item in taskBoard.buckets[bucket.key] || []"
-                      :key="item.task_id"
-                      class="mb-2 cursor-pointer rounded border border-border/40 px-2 py-1.5 hover:bg-muted/30"
-                      @click="selectTask(item.task_id)"
-                    >
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="truncate text-sm font-medium">{{
-                          item.task_name
-                        }}</span>
-                        <Tag :color="statusColor(item.run_status || 'queued')" class="m-0">
-                          {{ item.run_status || '—' }}
-                        </Tag>
-                      </div>
-                      <div class="mt-1 truncate text-[11px] opacity-50">
-                        <template v-if="item.stuck_node">
-                          卡在 {{ item.stuck_node }} ·
-                        </template>
-                        QA {{ item.qa_status || '—' }}
-                        <template v-if="item.confidence != null">
-                          · 置信 {{ Number(item.confidence).toFixed(2) }}
-                        </template>
-                      </div>
-                    </div>
-                  </Card>
-                </div>
-              </div>
             </Tabs.TabPane>
 
             <Tabs.TabPane key="history" tab="执行历史">
@@ -1689,8 +1676,8 @@ async function onViewRun(runId: string) {
       :footer="null"
       :title="
         artifactPreview.mode === 'diff'
-          ? `产物 Diff · ${artifactPreview.nodeId}`
-          : `产物预览 · ${artifactPreview.nodeId}`
+          ? `产物对比 · ${previewNodeName}`
+          : `产物预览 · ${previewNodeName}`
       "
       width="960px"
     >

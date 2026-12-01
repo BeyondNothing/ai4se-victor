@@ -4,12 +4,22 @@ import { $t } from '#/locales';
 
 const routes: RouteRecordRaw[] = [
   {
+    name: 'WorkflowBoard',
+    path: '/board',
+    component: () => import('#/views/workflow/board/index.vue'),
+    meta: {
+      icon: 'lucide:layout-dashboard',
+      order: 1,
+      title: $t('page.workflow.board'),
+    },
+  },
+  {
     name: 'WorkflowRuleDirs',
     path: '/rule-dirs',
     component: () => import('#/views/workflow/rule-dirs/index.vue'),
     meta: {
       icon: 'lucide:book-open',
-      order: 1,
+      order: 2,
       title: $t('page.workflow.ruleDirs'),
     },
   },
@@ -19,7 +29,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('#/views/workflow/metrics/index.vue'),
     meta: {
       icon: 'lucide:bar-chart-3',
-      order: 2,
+      order: 3,
       title: $t('page.workflow.metrics'),
     },
   },
@@ -29,7 +39,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('#/views/workflow/settings/index.vue'),
     meta: {
       icon: 'lucide:settings',
-      order: 3,
+      order: 4,
       title: $t('page.workflow.settings'),
     },
   },

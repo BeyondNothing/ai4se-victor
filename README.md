@@ -29,6 +29,7 @@ flowchart LR
 |------------|--------|
 | 装上并跑起来 | [§1 快速开始](#1-快速开始) |
 | 日常在浏览器里操作 | [WEB_UI.md](./WEB_UI.md) |
+| 看跨项目任务进度 / 配飞书通知 | [WEB_UI.md §9-10](./WEB_UI.md#9-任务看板) |
 | 搞清楚流水线每一步干什么 | [§4 流水线](#4-流水线) |
 | 看产出文档长什么样 | [§5 产出文档链](#5-产出文档链) |
 | 改配置 / 加节点 / 加工具 | [§6 配置](#6-配置) · [§7 扩展](#7-扩展) |
@@ -457,6 +458,9 @@ flowchart LR
 | `tests/test_api_design_node.py` | API 设计节点：门禁、续跑、上下文注入 |
 | `tests/test_qa_insights.py` | 测试报告解析：置信度、用例结果、问题收集 |
 | `tests/test_case_catalog.py` | 测试用例文档解析 |
+| `tests/test_ruleset_store.py` | 规则副本：导入落工作目录、原目录删除后仍可用 |
+| `tests/test_node_id_migration.py` | 节点 ID 别名迁移：`review_plan_and_tests` → `review_plan` |
+| `tests/test_feishu_notify.py` | 飞书通知：节点卡片、整体卡片、Webhook 配置存取与掩码 |
 
 ### 8.2 改前端
 
@@ -516,6 +520,7 @@ loop-ai-sdd-workflow-with-ui/
 │   ├── router.py               # 续跑决策
 │   ├── phase_gate.py           # 门禁规则
 │   ├── state.py                # 状态字段
+│   ├── feishu_notify.py        # 飞书 Webhook 卡片（节点 / 整体通知）
 │   ├── webapp.py               # Web API
 │   ├── cli.py                  # init / start 命令
 │   ├── agents/                 # AI 工具适配

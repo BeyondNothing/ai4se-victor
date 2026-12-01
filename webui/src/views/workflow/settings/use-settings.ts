@@ -39,6 +39,13 @@ export function useSettings() {
   const tools = ref<AiToolOption[]>([]);
   const systemInfo = ref<SystemInfo | null>(null);
 
+  /** 飞书通知：输入框与已保存状态 */
+  const feishuWebhook = ref('');
+  const feishuMasked = ref('');
+  const feishuConfigured = ref(false);
+  const feishuTesting = ref(false);
+  const feishuSaving = ref(false);
+
   const projects = ref<ProjectBinding[]>([]);
   const selectedProjectId = ref('');
 
@@ -80,7 +87,51 @@ export function useSettings() {
     ]);
     defaultTool.value = config.default_tool || 'omp';
     tools.value = config.available_tools || [];
+    feishuMasked.value = config.feishu_webhook_masked || '';
+    feishuConfigured.value = Boolean(config.feishu_webhook_configured);
     systemInfo.value = info;
+  }
+
+  /** 保存飞书 Webhook；传空字符串表示清除 */
+  async function saveFeishuWebhook() {
+    feishuSaving.value = true;
+    try {
+      const config = await workflowApi.updateSystemConfig({
+        default_tool: defaultTool.value,
+        feishu_webhook: feishuWebhook.value.trim(),
+      });
+      feishuMasked.value = config.feishu_webhook_masked || '';
+      feishuConfigured.value = Boolean(config.feishu_webhook_configured);
+      feishuWebhook.value = '';
+      message.success(
+        config.feishu_webhook_configured ? '飞书通知已保存' : '飞书通知已关闭',
+      );
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      feishuSaving.value = false;
+    }
+  }
+
+  /** 发送测试消息，验证 Webhook 可达 */
+  async function testFeishuWebhook() {    const target = feishuWebhook.value.trim();
+    if (!target) {
+      message.warning('请先填入 Webhook 地址');
+      return;
+    }
+    feishuTesting.value = true;
+    try {
+      const result = await workflowApi.testFeishuWebhook(target);
+      if (result.ok) {
+        message.success(result.message || '已发送');
+      } else {
+        message.error(result.message || '发送失败');
+      }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      feishuTesting.value = false;
+    }
   }
 
   async function loadNodeSettings() {
@@ -250,6 +301,12 @@ export function useSettings() {
     } finally {
       saving.value = false;
     }
+  }
+
+  /** 清空并保存，等于关闭通知 */
+  async function clearFeishuWebhook() {
+    feishuWebhook.value = '';
+    await saveFeishuWebhook();
   }
 
   async function saveNodeSettings() {
@@ -457,6 +514,14 @@ export function useSettings() {
     removeConfidenceRule,
     saveConfidenceRules,
     saveDefaultTool,
+    saveFeishuWebhook,
+    clearFeishuWebhook,
+    testFeishuWebhook,
+    feishuWebhook,
+    feishuMasked,
+    feishuConfigured,
+    feishuTesting,
+    feishuSaving,
     saveMcp,
     saveNodeSettings,
     saving,

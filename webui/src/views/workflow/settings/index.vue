@@ -54,6 +54,14 @@ const {
   removeConfidenceRule,
   saveConfidenceRules,
   saveDefaultTool,
+  saveFeishuWebhook,
+  clearFeishuWebhook,
+  testFeishuWebhook,
+  feishuWebhook,
+  feishuMasked,
+  feishuConfigured,
+  feishuTesting,
+  feishuSaving,
   saveMcp,
   saveNodeSettings,
   saving,
@@ -219,6 +227,61 @@ const nodeColumns = [
                 </Button>
               </div>
             </Form>
+          </Tabs.TabPane>
+
+          <Tabs.TabPane key="feishu" tab="飞书通知">
+            <div class="max-w-[640px]">
+              <p class="mb-3 text-xs opacity-50">
+                在飞书群里添加「自定义机器人」，把它的 Webhook 地址填在这里。
+                任务完成或失败时会推送一张卡片消息，附上卡住的节点与耗时。
+              </p>
+
+              <div
+                v-if="feishuConfigured"
+                class="mb-3 flex items-center gap-2 rounded border border-border/60 bg-muted/25 px-3 py-2 text-xs"
+              >
+                <Tag color="success" class="m-0">已启用</Tag>
+                <code class="opacity-70">{{ feishuMasked }}</code>
+              </div>
+              <div v-else class="mb-3 text-xs opacity-40">尚未配置，不会发送通知</div>
+
+              <Form layout="vertical">
+                <Form.Item label="Webhook 地址">
+                  <Input
+                    v-model:value="feishuWebhook"
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxx"
+                  />
+                </Form.Item>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button :loading="feishuSaving" type="primary" @click="saveFeishuWebhook">
+                    保存
+                  </Button>
+                  <Button :loading="feishuTesting" @click="testFeishuWebhook">
+                    发送测试消息
+                  </Button>
+                  <Button
+                    v-if="feishuConfigured"
+                    danger
+                    type="text"
+                    @click="clearFeishuWebhook"
+                  >
+                    关闭通知
+                  </Button>
+                </div>
+              </Form>
+
+              <div class="mt-4 rounded border border-border/50 bg-muted/20 px-3 py-2 text-xs opacity-60">
+                <div class="mb-1 font-medium opacity-80">推送时机</div>
+                <ul class="m-0 list-disc pl-4">
+                  <li>任务完成（`completed`）</li>
+                  <li>任务失败（`failed`）</li>
+                  <li>服务中断后可续跑（`interrupted`）</li>
+                </ul>
+                <div class="mt-1 opacity-70">
+                  手动取消不推送，避免打断群消息。Webhook 只保存在本机，不会写入业务仓库。
+                </div>
+              </div>
+            </div>
           </Tabs.TabPane>
 
           <Tabs.TabPane key="nodes" tab="节点配置">

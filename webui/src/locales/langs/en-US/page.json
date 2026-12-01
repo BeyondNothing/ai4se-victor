@@ -17,6 +17,7 @@
     "workbench": "Task Workbench",
     "ruleDirs": "Rule Directories",
     "metrics": "Run Metrics",
-    "settings": "System Settings"
+    "settings": "System Settings",
+    "board": "Task Board"
   }
 }

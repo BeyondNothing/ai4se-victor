@@ -9,6 +9,7 @@ import {
 } from 'vue';
 
 import { message, Modal } from 'ant-design-vue';
+import { useRouter } from 'vue-router';
 
 import {
   type ProjectBinding,
@@ -91,6 +92,7 @@ function highlightLogLine(line: string): string {
 }
 
 export function useWorkbench() {
+  const router = useRouter();
   const nodes = ref<WorkflowNodeDef[]>([]);
   const projects = ref<ProjectBinding[]>([]);
   const tasks = ref<TaskItem[]>([]);
@@ -192,9 +194,11 @@ export function useWorkbench() {
   }
   const artifactNodeOptions = computed(() => {
     const outputs = selectedRun.value?.node_outputs || {};
+    // 下拉用中文节点名，找不到时回退 ID
+    const nameById = new Map(nodes.value.map((n) => [n.id, n.name]));
     return Object.keys(outputs)
       .filter((id) => id !== 'original_requirement' && outputs[id])
-      .map((id) => ({ label: id, value: id }));
+      .map((id) => ({ label: nameById.get(id) || id, value: id }));
   });
 
   let pollTimer: number | undefined;
@@ -465,12 +469,24 @@ export function useWorkbench() {
   async function loadProjects() {
     const data = await workflowApi.getProjects();
     projects.value = data.projects || [];
-    if (!selectedProjectId.value && projects.value.length) {
-      // 再次进入时优先回到上次的项目
-      const remembered = readLastProjectId();
-      const hit = projects.value.find((p) => p.project_id === remembered);
-      await selectProject((hit || projects.value[0]!).project_id);
-    }
+    if (selectedProjectId.value || !projects.value.length) return;
+
+    // URL 显式指定项目（从看板跳转）优先，其次上次记忆，最后第一个
+    const wanted = readQueryParam('project_id');
+    const hit =
+      (wanted && projects.value.find((p) => p.project_id === wanted)) ||
+      projects.value.find((p) => p.project_id === readLastProjectId()) ||
+      projects.value[0]!;
+    await selectProject(hit.project_id);
+  }
+
+  /** 读取 URL query 参数（工作台跳转时携带 project_id/task_id） */
+  function readQueryParam(key: string): string {
+    // hash 路由下参数在 #/workbench?x=1 里，location.search 读不到
+    const query = router.currentRoute.value.query;
+    const value = query[key];
+    if (Array.isArray(value)) return String(value[0] || '');
+    return value ? String(value) : '';
   }
 
   async function loadRuleSets() {
@@ -715,9 +731,11 @@ export function useWorkbench() {
     void loadTaskBoard();
     connectRunEvents();
 
-    // 记住上次的任务；否则默认选中最近活跃的任务
+    // URL 指定任务（看板跳转）优先；其次上次记忆；最后最近活跃
+    const wanted = readQueryParam('task_id');
     const remembered = pickRememberedTask(projectId);
     const target =
+      (wanted && tasks.value.find((t) => t.task_id === wanted)) ||
       (remembered && tasks.value.find((t) => t.task_id === remembered)) ||
       pickRecentTask(tasks.value);
     if (target) await selectTask(target.task_id);
@@ -731,7 +749,8 @@ export function useWorkbench() {
     form.taskName = task.task_name;
     form.prdPath = task.requirement_prd_path;
     form.requirement = task.requirement_text;
-    // 切换任务时清空预览，回到「全部产物」清单
+    // 切换任务时清空预览与节点选中，回到「全部产物」清单
+    highlightedNodeId.value = '';
     sidebarNodeId.value = '';
     sidebarPreview.nodeId = '';
     sidebarPreview.path = '';
@@ -764,6 +783,14 @@ export function useWorkbench() {
       form.taskName = matched.task_name;
       form.prdPath = matched.requirement_prd_path;
       form.requirement = matched.requirement_text;
+      // 切换执行记录时同样清掉节点选中与预览，避免沿用上一次的选择
+      highlightedNodeId.value = '';
+      sidebarNodeId.value = '';
+      sidebarPreview.nodeId = '';
+      sidebarPreview.path = '';
+      sidebarPreview.content = '';
+      sidebarPreview.error = '';
+      sidebarPreview.truncated = false;
       await loadTaskInsights(matched.task_id);
     } else if (hit.requirement_name) {
       form.taskName = hit.requirement_name;
@@ -1015,6 +1042,30 @@ export function useWorkbench() {
     if (!form.requirement.trim() && !form.prdPath.trim()) {
       return message.warning('请填写需求或 PRD 路径');
     }
+    return runStart(opts, requirementChangedWithArtifacts.value);
+  }
+
+  /**
+   * 已有产物 + 需求内容变化：按钮变为「全新重跑」，
+   * 执行时以 fresh 清空产物从头跑，避免沿用旧文档。
+   */
+  const requirementChangedWithArtifacts = computed(() => {
+    const task = tasks.value.find((t) => t.task_id === selectedTaskId.value);
+    if (!task) return false;
+    const hasArtifacts =
+      Object.keys(selectedRun.value?.node_outputs || {}).length > 1 ||
+      (selectedRun.value?.completed_nodes?.length ?? 0) > 0;
+    if (!hasArtifacts) return false;
+    return (
+      form.requirement.trim() !== (task.requirement_text || '').trim() ||
+      form.prdPath.trim() !== (task.requirement_prd_path || '').trim()
+    );
+  });
+
+  async function runStart(
+    opts: { resume_from_node?: string; single_node?: boolean },
+    fresh: boolean,
+  ) {
     loading.value = true;
     try {
       await workflowApi.updateTask(selectedProjectId.value, selectedTaskId.value, {
@@ -1032,17 +1083,19 @@ export function useWorkbench() {
         skip_clarification: flags.skipClar,
         auto: flags.auto,
         headless_all_nodes: flags.headless,
-        fresh: false,
+        fresh,
         skip_mcp_setup: false,
-        resume_from_node: opts.resume_from_node || '',
+        resume_from_node: fresh ? '' : opts.resume_from_node || '',
         single_node: Boolean(opts.single_node),
       });
       selectedRun.value = run;
-      const tip = opts.single_node
-        ? `只跑节点 ${opts.resume_from_node}`
-        : opts.resume_from_node
-          ? `从 ${opts.resume_from_node} 续跑`
-          : '任务已启动';
+      const tip = fresh
+        ? '需求已修改，已全新重跑'
+        : opts.single_node
+          ? `只跑节点 ${nodeLabel(opts.resume_from_node || '')}`
+          : opts.resume_from_node
+            ? `从 ${nodeLabel(opts.resume_from_node)} 续跑`
+            : '任务已启动';
       message.success(`${tip}: ${run.run_id}`);
       saveProjectPrefs();
       await loadRuns();
@@ -1054,9 +1107,14 @@ export function useWorkbench() {
     }
   }
 
+  /** 节点 ID → 中文名，找不到时回退 ID */
+  function nodeLabel(nodeId: string) {
+    return nodes.value.find((n) => n.id === nodeId)?.name || nodeId;
+  }
+
   async function resumeFromNode(nodeId: string) {
     Modal.confirm({
-      title: `从「${nodeId}」续跑？`,
+      title: `从「${nodeLabel(nodeId)}」续跑？`,
       content: '将从该节点起继续执行后续流水线（不删已有产物）。',
       okText: '从此续跑',
       onOk: () => startRun({ resume_from_node: nodeId, single_node: false }),
@@ -1065,7 +1123,7 @@ export function useWorkbench() {
 
   async function runSingleNode(nodeId: string) {
     Modal.confirm({
-      title: `只跑「${nodeId}」？`,
+      title: `只跑「${nodeLabel(nodeId)}」？`,
       content: '仅执行这一步，不继续后续节点。',
       okText: '只跑一步',
       onOk: () => startRun({ resume_from_node: nodeId, single_node: true }),
@@ -1106,19 +1164,26 @@ export function useWorkbench() {
     }
   }
 
-  async function previewArtifact(nodeId: string, opts: { modal?: boolean } = {}): Promise<boolean> {
+  async function previewArtifact(
+    nodeId: string,
+    opts: { modal?: boolean; sidebar?: boolean } = {},
+  ): Promise<boolean> {
     if (!selectedRun.value) return false;
     const openModal = opts.modal === true;
+    // sidebar 默认同步更新；清单点开弹窗时可只弹窗不动侧栏
+    const updateSidebar = opts.sidebar !== false;
     loading.value = true;
     try {
       const data = await workflowApi.previewArtifact(selectedRun.value.run_id, nodeId);
-      sidebarNodeId.value = data.node_id;
-      sidebarPreview.nodeId = data.node_id;
-      sidebarPreview.path = data.path;
-      sidebarPreview.content = data.content;
-      sidebarPreview.truncated = data.truncated;
-      sidebarPreview.isMarkdown = looksLikeMarkdown(data.path);
-      sidebarPreview.error = '';
+      if (updateSidebar) {
+        sidebarNodeId.value = data.node_id;
+        sidebarPreview.nodeId = data.node_id;
+        sidebarPreview.path = data.path;
+        sidebarPreview.content = data.content;
+        sidebarPreview.truncated = data.truncated;
+        sidebarPreview.isMarkdown = looksLikeMarkdown(data.path);
+        sidebarPreview.error = '';
+      }
       if (openModal) {
         artifactPreview.mode = 'single';
         artifactPreview.nodeId = data.node_id;
@@ -1272,9 +1337,11 @@ export function useWorkbench() {
     const stuck = opts.resume_from_node || explain?.stuck_node || '';
     const summary = (explain?.log_summary || explain?.last_logs || []).slice(-6);
     Modal.confirm({
-      title: stuck ? `重试（卡在 ${stuck}）？` : '续跑/重试？',
+      title: stuck ? `重试（卡在 ${nodeLabel(stuck)}）？` : '续跑/重试？',
       content: [
-        stuck ? `将尽量从节点 ${stuck} 继续。` : '将按文档状态续跑（不删产物）。',
+        stuck
+          ? `将尽量从节点 ${nodeLabel(stuck)} 继续。`
+          : '将按文档状态续跑（不删产物）。',
         summary.length ? `\n最近日志：\n${summary.join('\n')}` : '',
       ]
         .filter(Boolean)
@@ -1675,6 +1742,7 @@ export function useWorkbench() {
     sidebarPreview,
     toggleCompareRun,
     viewRun,
+    requirementChangedWithArtifacts,
     startRun,
     statusColor,
     statusLabel,

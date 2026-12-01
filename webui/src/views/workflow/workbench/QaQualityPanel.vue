@@ -132,6 +132,13 @@ const basisHtml = computed(() => {
 const caseDetailRef = ref<HTMLElement | null>(null);
 const basisRef = ref<HTMLElement | null>(null);
 
+/** 打开其他文档前先关掉当前弹窗，避免叠在预览弹窗之上 */
+function openDoc(nodeId: string) {
+  caseDetailOpen.value = false;
+  basisOpen.value = false;
+  emit('preview', nodeId);
+}
+
 watch(caseDetailHtml, async () => {
   await nextTick();
   void renderMermaidBlocks(caseDetailRef.value);
@@ -375,10 +382,10 @@ watch(basisHtml, async () => {
           </div>
 
           <div class="flex justify-end gap-2">
-            <Button size="small" @click="emit('preview', 'design_test_cases')">
+            <Button size="small" @click="openDoc('design_test_cases')">
               打开测试用例文档
             </Button>
-            <Button size="small" @click="emit('preview', 'verify_tests')">
+            <Button size="small" @click="openDoc('verify_tests')">
               打开测试报告
             </Button>
           </div>

@@ -47,9 +47,20 @@ from .ruleset_pack import (
     parse_import_zip,
     write_imported_files,
 )
+from .feishu_notify import notify_run_finished
 from .workflow import DevWorkflow
 
 logger = logging.getLogger(__name__)
+
+
+def mask_webhook(url: str) -> str:
+    """只保留开头与结尾，避免明文 Webhook 出现在接口响应里。"""
+    text = (url or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 24:
+        return text[:6] + "…"
+    return f"{text[:12]}…{text[-8:]}"
 
 NODE_IDS = (
     "analyze_requirements",
@@ -570,15 +581,19 @@ class WebState:
             self._save_bindings()
 
     def _load_system_config(self) -> None:
+        default = {"default_tool": DEFAULT_AI_TOOL, "feishu_webhook": ""}
         if not self.system_config_file.exists():
-            self.system_config = {"default_tool": DEFAULT_AI_TOOL}
+            self.system_config = default
             return
         raw = json.loads(self.system_config_file.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            self.system_config = {"default_tool": DEFAULT_AI_TOOL}
+            self.system_config = default
             return
         tool = str(raw.get("default_tool") or DEFAULT_AI_TOOL).strip() or DEFAULT_AI_TOOL
-        self.system_config = {"default_tool": tool}
+        self.system_config = {
+            "default_tool": tool,
+            "feishu_webhook": str(raw.get("feishu_webhook") or "").strip(),
+        }
 
     def _save_system_config(self) -> None:
         self.system_config_file.write_text(
@@ -587,9 +602,13 @@ class WebState:
         )
 
     def _system_config_payload(self) -> dict[str, Any]:
+        webhook = str(self.system_config.get("feishu_webhook") or "")
         return {
             "default_tool": self.system_config.get("default_tool") or DEFAULT_AI_TOOL,
             "available_tools": list_ai_tools(),
+            # 只回传掩码，避免明文出现在接口响应里
+            "feishu_webhook_masked": mask_webhook(webhook),
+            "feishu_webhook_configured": bool(webhook),
         }
 
     def get_system_config(self) -> dict[str, Any]:
@@ -603,9 +622,17 @@ class WebState:
             raise ValueError(f"Unknown default_tool: {tool}")
 
         with self.lock:
-            self.system_config = {"default_tool": tool}
+            webhook = self.system_config.get("feishu_webhook") or ""
+            # 传空字符串表示清除；不传则保留原值
+            if "feishu_webhook" in payload:
+                webhook = str(payload.get("feishu_webhook") or "").strip()
+            self.system_config = {"default_tool": tool, "feishu_webhook": webhook}
             self._save_system_config()
             return self._system_config_payload()
+
+    def get_feishu_webhook(self) -> str:
+        with self.lock:
+            return str(self.system_config.get("feishu_webhook") or "")
 
     def get_default_tool(self) -> str:
         with self.lock:
@@ -2410,12 +2437,29 @@ class WebApp:
                 run_status = ""
                 stuck_node = ""
                 error = ""
+                completed_nodes: list[str] = []
+                current_node = ""
+                run_started_at = ""
+                run_updated_at = ""
                 if last_run_id:
                     try:
                         run = self.state.get_run(last_run_id)
+                        result = run.result or {}
                         run_status = run.status
-                        stuck_node = str((run.result or {}).get("current_node") or "")
+                        current_node = str(result.get("current_node") or "")
+                        completed_nodes = [str(n) for n in (result.get("completed_nodes") or [])]
+                        stuck_node = current_node
                         error = run.error or ""
+                        run_started_at = run.started_at or ""
+                        run_updated_at = run.updated_at or ""
+                        # 续跑 run 只记自己的节点：用磁盘产物补齐前面阶段
+                        try:
+                            discovered = self._discover_artifacts_from_docs(run)
+                            for nid in discovered.get("completed_nodes") or []:
+                                if nid not in completed_nodes:
+                                    completed_nodes.append(str(nid))
+                        except Exception:  # noqa: BLE001
+                            pass
                     except KeyError:
                         run_status = ""
                 qa_status = "missing"
@@ -2428,6 +2472,11 @@ class WebApp:
                 except Exception:  # noqa: BLE001
                     conf = {}
 
+                done_count = len([n for n in completed_nodes if n in NODE_IDS])
+                total_nodes = len(NODE_IDS)
+                # 流程已全部完成时不再提示"当前节点"
+                if done_count >= total_nodes:
+                    current_node = ""
                 item = {
                     "project_id": pid,
                     "project_name": proj.get("name") or "",
@@ -2436,6 +2485,15 @@ class WebApp:
                     "last_run_id": last_run_id,
                     "run_status": run_status,
                     "stuck_node": stuck_node,
+                    "current_node": current_node,
+                    "completed_nodes": completed_nodes,
+                    "done_count": done_count,
+                    "total_nodes": total_nodes,
+                    "progress_percent": round(done_count / total_nodes * 100)
+                    if total_nodes
+                    else 0,
+                    "started_at": run_started_at,
+                    "updated_at": run_updated_at,
                     "error": (error or "")[:200],
                     "qa_status": qa_status,
                     "confidence": conf.get("score"),
@@ -2974,6 +3032,105 @@ class WebApp:
                     pass
             self._clear_cancel_event(run_id)
             self._unregister_worker(run_id)
+            self._notify_run_finished(run_id)
+
+    def _notify_node_finished(
+        self,
+        run_id: str,
+        *,
+        node_id: str,
+        success: bool,
+        duration_ms: int | None,
+    ) -> None:
+        """单个节点结束时推飞书通知；未配置或异常都不影响主流程。"""
+        try:
+            webhook = self.state.get_feishu_webhook()
+            if not webhook:
+                return
+            run = self.state.get_run(run_id)
+            if run.status not in {"queued", "running", "cancelling"}:
+                return
+            try:
+                project_name = self.state.get_binding(run.project_id).name
+            except KeyError:
+                project_name = run.project_id
+
+            result = run.result or {}
+            completed = [str(n) for n in (result.get("completed_nodes") or [])]
+            done = len([n for n in completed if n in NODE_IDS])
+            node_name = node_id
+            names: dict[str, str] = {}
+            try:
+                wf_cfg = load_workflow_config(self._workflow_config_path)
+                names = {nid: cfg.name for nid, cfg in wf_cfg.nodes.items()}
+                node_name = names.get(node_id, node_id)
+            except Exception:  # noqa: BLE001
+                pass
+
+            # 下一个待执行节点（按 NODE_IDS 顺序）
+            done_set = {n for n in completed if n in NODE_IDS}
+            next_id = next((n for n in NODE_IDS if n not in done_set), "")
+            next_name = names.get(next_id, next_id) if next_id else ""
+
+            # 阻断判定：节点报错、或该节点有 approval 且未通过
+            last_error = str(result.get("last_error") or "").strip()
+            blocking = (not success) or bool(last_error)
+            blocking_reason = last_error
+
+            from .feishu_notify import build_node_card, send_card_sync
+
+            send_card_sync(
+                webhook,
+                build_node_card(
+                    node_id=node_id,
+                    node_name=node_name,
+                    task=run.requirement_name or "",
+                    project=project_name,
+                    success=success,
+                    duration_ms=duration_ms,
+                    done_count=done,
+                    total_nodes=len(NODE_IDS),
+                    completed_names=[names.get(n, n) for n in NODE_IDS if n in done_set],
+                    next_node_name="" if blocking else next_name,
+                    blocking=blocking,
+                    blocking_reason=blocking_reason,
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("飞书节点通知失败: %s", run_id)
+
+    def _notify_run_finished(self, run_id: str) -> None:
+        try:
+            webhook = self.state.get_feishu_webhook()
+            if not webhook:
+                return
+            run = self.state.get_run(run_id)
+            if run.status not in {"completed", "failed", "interrupted", "cancelled"}:
+                return
+            # 用户主动取消只是本机操作，不打扰群
+            if run.status == "cancelled":
+                return
+            project_name = ""
+            try:
+                project_name = self.state.get_binding(run.project_id).name
+            except KeyError:
+                project_name = run.project_id
+            notify_run_finished(
+                webhook_url=webhook,
+                run=run,
+                project_name=project_name,
+                board_url=f"http://127.0.0.1:8787/#/board",
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("飞书通知触发失败: %s", run_id)
+
+    def _send_feishu_test(self, webhook: str) -> dict[str, Any]:
+        """发送一条测试消息，验证 Webhook 是否可用（同步等待结果）。"""
+        from .feishu_notify import build_test_card, post_webhook_sync
+
+        payload = build_test_card()
+        ok, message = post_webhook_sync(webhook, payload)
+        return {"ok": ok, "message": message}
 
     def start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
         project_id = str(payload.get("project_id") or "").strip()
@@ -3111,8 +3268,8 @@ class WebApp:
             for k, v in (result.get("node_outputs") or {}).items()
             if str(v).strip()
         }
-        # 续跑新建 run 尚无 progress 时，用磁盘 docs 回填，避免产物列表空白
-        if run.requirement_name and (not outputs or not result.get("docs_dir")):
+        # 用磁盘 docs 回填缺的产物：本 run 只跑过后半段时，前半段文档也要出现在产物列表
+        if run.requirement_name:
             try:
                 discovered = self._discover_artifacts_from_docs(run)
                 for key, val in (discovered.get("node_outputs") or {}).items():
@@ -3390,6 +3547,7 @@ class WebApp:
         # 时间线
         timeline = list(result.get("timeline") or [])
         enter_at = dict(result.get("node_enter_at") or {})
+        leave_duration_ms: int | None = None
         if phase == "enter" and current and current in valid_nodes:
             enter_at[current] = now
             timeline.append(
@@ -3405,6 +3563,7 @@ class WebApp:
                     duration_ms = int((t1 - t0).total_seconds() * 1000)
                 except ValueError:
                     duration_ms = None
+            leave_duration_ms = duration_ms
             timeline.append(
                 {
                     "node_id": current,
@@ -3435,6 +3594,13 @@ class WebApp:
             ok = patch.get("success")
             mark = "完成" if ok is not False else "结束(有警告)"
             self.state.append_run_log(run_id, f"节点{mark}: {current}")
+            # 每个节点结束都推一条，便于在飞书里跟进进度
+            self._notify_node_finished(
+                run_id,
+                node_id=current,
+                success=ok is not False,
+                duration_ms=leave_duration_ms,
+            )
         elif phase == "heartbeat":
             # 每约 30s 写一行，避免日志爆炸
             elapsed_ms = int(result.get("heartbeat_elapsed_ms") or 0)
@@ -3871,6 +4037,15 @@ class WebApp:
                 app_root,
                 agents=[str(a) for a in (agents or [])] or None,
             )
+            self._send_json(handler, HTTPStatus.OK, result)
+            return
+
+        if route == "/api/settings/feishu/test":
+            payload = self._read_json_body(handler)
+            webhook = str(payload.get("feishu_webhook") or "").strip()
+            if not webhook:
+                raise ValueError("feishu_webhook is required")
+            result = self._send_feishu_test(webhook)
             self._send_json(handler, HTTPStatus.OK, result)
             return
 
