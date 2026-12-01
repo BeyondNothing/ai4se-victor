@@ -269,6 +269,8 @@ export interface RuleSetItem {
   file_count: number;
   files: string[];
   exists: boolean;
+  /** true = 已复制到 AI4SE 工作目录，不受原始路径删除影响 */
+  managed?: boolean;
 }
 
 /** @deprecated 使用 RuleSetItem */
@@ -645,12 +647,7 @@ export const workflowApi = {
     const match = /filename="([^"]+)"/.exec(disposition);
     return { blob, filename: match?.[1] || `run-${runId.slice(0, 8)}.zip` };
   },
-  importRuleSet: (body: {
-    zip_base64: string;
-    folder_path: string;
-    name?: string;
-    create_folder?: boolean;
-  }) =>
+  importRuleSet: (body: { zip_base64: string; name?: string }) =>
     rawFetch<{ rule_set: RuleSetItem; written: string[]; file_count: number }>(
       '/api/rule-sets/import',
       {
@@ -658,6 +655,13 @@ export const workflowApi = {
         body: JSON.stringify(body),
       },
     ),
+  copyRuleSetToStore: (ruleSetId: string) =>
+    rawFetch<{
+      copied: boolean;
+      copied_files?: number;
+      reason?: string;
+      rule_set: RuleSetItem;
+    }>(`/api/rule-sets/${ruleSetId}/copy-to-store`, { method: 'POST' }),
   getRuleSets: () =>
     rawFetch<{ rule_sets: RuleSetItem[]; rule_dirs: RuleSetItem[] }>('/api/rule-sets'),
   getRuleDirs: () =>

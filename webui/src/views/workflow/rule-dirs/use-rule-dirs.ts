@@ -22,7 +22,6 @@ export function useRuleDirs() {
   const systemMdDirty = ref(false);
   const savingSystemMd = ref(false);
   const importModalOpen = ref(false);
-  const importFolder = ref('');
   const importName = ref('');
   const importZipBase64 = ref('');
   const importFileName = ref('');
@@ -196,7 +195,6 @@ export function useRuleDirs() {
 
   function openImportModal() {
     importModalOpen.value = true;
-    importFolder.value = '';
     importName.value = '';
     importZipBase64.value = '';
     importFileName.value = '';
@@ -221,24 +219,37 @@ export function useRuleDirs() {
       message.warning('请选择 zip 文件');
       return;
     }
-    if (!importFolder.value.trim()) {
-      message.warning('请填写导入目标目录');
-      return;
-    }
     loading.value = true;
     try {
       const data = await workflowApi.importRuleSet({
         zip_base64: importZipBase64.value,
-        folder_path: importFolder.value.trim(),
         name: importName.value.trim() || undefined,
-        create_folder: true,
       });
-      message.success(`已导入 ${data.file_count} 个文件`);
+      message.success(`已导入 ${data.file_count} 个文件（已复制到工作目录）`);
       importModalOpen.value = false;
       await refreshAll();
       if (data.rule_set?.rule_set_id) {
         selectRuleSet(data.rule_set.rule_set_id);
       }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  /** 把外部规则目录复制到工作目录，避免原文件被删后规则失效 */
+  async function copyToStore(ruleSetId = selectedRuleSet.value?.rule_set_id) {
+    if (!ruleSetId) return;
+    loading.value = true;
+    try {
+      const data = await workflowApi.copyRuleSetToStore(ruleSetId);
+      if (data.copied) {
+        message.success(`已复制 ${data.copied_files} 个文件到工作目录`);
+      } else {
+        message.info(data.reason || '已在工作目录内');
+      }
+      await refreshAll();
     } catch (e) {
       message.error(String(e));
     } finally {
@@ -253,11 +264,11 @@ export function useRuleDirs() {
   return {
     bindModalOpen,
     confirmDelete,
+    copyToStore,
     createModalOpen,
     exportRuleSet,
     files,
     importFileName,
-    importFolder,
     importModalOpen,
     importName,
     loading,

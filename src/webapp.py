@@ -40,7 +40,13 @@ from .project_pack import (
     parse_project_import_zip,
     write_project_pack_files,
 )
-from .ruleset_pack import build_export_zip, parse_import_zip, write_imported_files
+from .ruleset_pack import (
+    build_export_zip,
+    copy_rule_files,
+    iter_rule_files,
+    parse_import_zip,
+    write_imported_files,
+)
 from .workflow import DevWorkflow
 
 logger = logging.getLogger(__name__)
@@ -227,6 +233,8 @@ class WebState:
         self.workflow_root = workflow_root.resolve()
         self.state_dir = self.workflow_root / ".dev-workflow" / "web-ui"
         self.runtime_dir = self.state_dir / "runtime"
+        # 规则副本根目录：导入的 RuleSet 一律复制到这里，避免依赖用户原始路径
+        self.rule_store_dir = self.state_dir / "rule_sets"
         self.bindings_file = self.state_dir / "bindings.json"
         self.tasks_file = self.state_dir / "tasks.json"
         self.runs_file = self.state_dir / "runs.json"
@@ -243,6 +251,7 @@ class WebState:
         self.lock = threading.Lock()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        self.rule_store_dir.mkdir(parents=True, exist_ok=True)
         self._load_bindings()
         self._load_rule_sets()
         self._load_system_config()
@@ -357,6 +366,40 @@ class WebState:
             raise KeyError(f"Unknown rule_set_id: {rule_set_id}")
         return rule_set
 
+    def rule_store_path(self, rule_set_id: str, name: str = "") -> Path:
+        """规则副本目录：<state>/rule_sets/<id>-<name>/，与用户原始路径解耦。"""
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name.strip())
+        safe = safe.strip("_")[:40]
+        folder_name = f"{rule_set_id}-{safe}" if safe else rule_set_id
+        return (self.rule_store_dir / folder_name).resolve()
+
+    def is_managed_rule_path(self, folder_path: str) -> bool:
+        """判断该目录是否已在规则副本根目录下（即不受原始文件影响）。"""
+        try:
+            resolved = Path(folder_path).expanduser().resolve()
+            resolved.relative_to(self.rule_store_dir.resolve())
+            return True
+        except (ValueError, OSError):
+            return False
+
+    def copy_rule_set_to_store(self, rule_set_id: str) -> dict[str, Any]:
+        """把外部规则目录完整复制到工作目录，并让 rule_set 与绑定项目改指向副本。"""
+        rule_set = self.get_rule_set(rule_set_id)
+        source = Path(rule_set.folder_path).expanduser().resolve()
+        if not source.is_dir():
+            raise ValueError(f"规则目录不存在，无法复制: {source}")
+        if self.is_managed_rule_path(rule_set.folder_path):
+            return {"copied": False, "reason": "已在工作目录内", "rule_set": rule_set.to_dict()}
+
+        target = self.rule_store_path(rule_set_id, rule_set.name)
+        target.mkdir(parents=True, exist_ok=True)
+        written = copy_rule_files(source, target)
+        if not written:
+            raise ValueError(f"目录中没有规则文件（.md/.yaml/.json/.txt）: {source}")
+
+        updated = self.update_rule_set(rule_set_id, folder_path=str(target))
+        return {"copied": True, "copied_files": len(written), "rule_set": updated}
+
     def create_rule_set(
         self,
         *,
@@ -364,6 +407,7 @@ class WebState:
         folder_path: str,
         node_rules: dict[str, list[str]] | None = None,
         create_folder: bool = False,
+        rule_set_id: str = "",
     ) -> dict[str, Any]:
         display_name = name.strip()
         if not display_name:
@@ -387,16 +431,18 @@ class WebState:
                     raise ValueError(f"Rule directory already registered: {display_name}")
 
             now = datetime.now().isoformat(timespec="seconds")
-            rule_set_id = uuid.uuid4().hex[:12]
+            new_id = rule_set_id.strip() or uuid.uuid4().hex[:12]
+            if new_id in self.rule_sets:
+                raise ValueError(f"Duplicate rule_set_id: {new_id}")
             rule_set = RuleSet(
-                rule_set_id=rule_set_id,
+                rule_set_id=new_id,
                 name=display_name,
                 folder_path=resolved,
                 node_rules=self._normalize_node_rules(node_rules or {}),
                 created_at=now,
                 updated_at=now,
             )
-            self.rule_sets[rule_set_id] = rule_set
+            self.rule_sets[new_id] = rule_set
             self._save_rule_sets()
             return rule_set.to_dict()
 
@@ -1061,6 +1107,8 @@ class WebApp:
                 "file_count": meta["file_count"],
                 "files": meta["files"],
                 "exists": resolved.is_dir(),
+                # True = 已复制到工作目录，不受原始文件删除影响
+                "managed": self.state.is_managed_rule_path(str(resolved)),
             },
         )
         return payload
@@ -1480,16 +1528,14 @@ class WebApp:
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"invalid zip_base64: {exc}") from exc
         parsed = parse_import_zip(raw)
-        folder_path = str(payload.get("folder_path") or "").strip()
-        if not folder_path:
-            raise ValueError("folder_path is required")
         name = str(payload.get("name") or "").strip() or parsed["name"]
-        create_folder = bool(payload.get("create_folder", True))
-        folder = Path(folder_path).expanduser().resolve()
-        if create_folder:
-            folder.mkdir(parents=True, exist_ok=True)
+        rule_set_id = uuid.uuid4().hex[:12]
+        # 一律解压到工作目录副本，避免依赖用户原始路径（临时目录/被删就失效）
+        folder = self.state.rule_store_path(rule_set_id, name)
+        folder.mkdir(parents=True, exist_ok=True)
         written = write_imported_files(folder, parsed["files"])
         created = self.state.create_rule_set(
+            rule_set_id=rule_set_id,
             name=name,
             folder_path=str(folder),
             node_rules=parsed["node_rules"],
@@ -3853,6 +3899,12 @@ class WebApp:
             return
 
         parts = [segment for segment in route.split("/") if segment]
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "rule-sets" and parts[3] == "copy-to-store":
+            result = self.state.copy_rule_set_to_store(parts[2])
+            enriched = self._enrich_rule_set(self.state.get_rule_set(parts[2]))
+            self._send_json(handler, HTTPStatus.OK, {**result, "rule_set": enriched})
+            return
+
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "rule-sets" and parts[3] == "bind":
             rule_set_id = parts[2]
             payload = self._read_json_body(handler)

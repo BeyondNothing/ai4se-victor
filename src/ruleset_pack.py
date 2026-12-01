@@ -11,6 +11,38 @@ from typing import Any
 
 MANIFEST_NAME = "ruleset.manifest.json"
 
+# 参与打包/复制的规则文件后缀
+RULE_SUFFIXES = frozenset({".md", ".yaml", ".yml", ".json", ".txt"})
+
+
+def iter_rule_files(folder: Path) -> list[Path]:
+    """遍历目录下的规则文件，跳过隐藏文件与非规则后缀。"""
+    folder = folder.expanduser().resolve()
+    if not folder.is_dir():
+        return []
+    files: list[Path] = []
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        if path.suffix.lower() not in RULE_SUFFIXES:
+            continue
+        files.append(path)
+    return files
+
+
+def copy_rule_files(source: Path, target: Path) -> list[str]:
+    """把 source 下的规则文件复制到 target（保留相对路径）。返回写入的文件路径。"""
+    source = source.expanduser().resolve()
+    target = target.expanduser().resolve()
+    written: list[str] = []
+    for path in iter_rule_files(source):
+        rel = path.relative_to(source)
+        dest = target / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(path.read_bytes())
+        written.append(str(dest))
+    return written
+
 
 def build_export_zip(
     *,
@@ -27,17 +59,9 @@ def build_export_zip(
             "node_rules": node_rules or {},
         }
         zf.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-        if folder.is_dir():
-            for path in sorted(folder.rglob("*")):
-                if not path.is_file():
-                    continue
-                if path.name.startswith("."):
-                    continue
-                # 只打文本规则相关文件
-                if path.suffix.lower() not in {".md", ".yaml", ".yml", ".json", ".txt"}:
-                    continue
-                rel = path.relative_to(folder).as_posix()
-                zf.write(path, arcname=f"files/{rel}")
+        for path in iter_rule_files(folder):
+            rel = path.relative_to(folder).as_posix()
+            zf.write(path, arcname=f"files/{rel}")
     return buffer.getvalue()
 
 

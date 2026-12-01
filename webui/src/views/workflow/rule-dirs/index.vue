@@ -17,22 +17,18 @@ import {
 } from 'ant-design-vue';
 
 import RuleBindModal from '../workbench/RuleBindModal.vue';
-import PathPickerModal from '../workbench/PathPickerModal.vue';
 import NodeRulesEditor from './NodeRulesEditor.vue';
 import RuleSetCreateModal from './RuleSetCreateModal.vue';
 import { useRuleDirs } from './use-rule-dirs';
-import { ref } from 'vue';
-
-const importFolderPickerOpen = ref(false);
 
 const {
   bindModalOpen,
   confirmDelete,
+  copyToStore,
   createModalOpen,
   exportRuleSet,
   files,
   importFileName,
-  importFolder,
   importModalOpen,
   importName,
   loading,
@@ -103,7 +99,14 @@ const {
             @click="selectRuleSet(item.rule_set_id)"
           >
             <div class="min-w-0 flex-1">
-              <div class="truncate text-sm font-medium">{{ item.name }}</div>
+              <div class="flex items-center gap-1">
+                <span class="truncate text-sm font-medium">{{ item.name }}</span>
+                <IconifyIcon
+                  v-if="item.managed"
+                  class="size-3 shrink-0 text-primary opacity-70"
+                  icon="lucide:shield-check"
+                />
+              </div>
               <div class="truncate text-[11px] opacity-40">
                 {{ item.file_count }} 文件 · {{ item.resolved_path }}
               </div>
@@ -140,6 +143,16 @@ const {
               <Tag :color="selectedRuleSet.exists ? 'success' : 'warning'" class="m-0">
                 {{ selectedRuleSet.exists ? '目录存在' : '目录不存在' }}
               </Tag>
+              <Tooltip
+                v-if="!selectedRuleSet.managed"
+                title="复制到 AI4SE 工作目录，原目录被删也不影响"
+              >
+                <Button :loading="loading" @click="copyToStore()">
+                  <IconifyIcon class="mr-1" icon="lucide:copy" />
+                  复制到工作目录
+                </Button>
+              </Tooltip>
+              <Tag v-else color="blue" class="m-0">已托管</Tag>
               <Button :loading="loading" @click="exportRuleSet">
                 <IconifyIcon class="mr-1" icon="lucide:download" />
                 导出
@@ -270,25 +283,13 @@ const {
         <Form.Item label="显示名称">
           <Input v-model:value="importName" placeholder="可选，默认用 zip 名" />
         </Form.Item>
-        <Form.Item label="解压到目录" required>
-          <Input.Group compact>
-            <Input
-              v-model:value="importFolder"
-              placeholder="绝对路径"
-              style="width: calc(100% - 72px)"
-            />
-            <Button @click="importFolderPickerOpen = true">浏览</Button>
-          </Input.Group>
-        </Form.Item>
+        <div class="rounded border border-border/60 bg-muted/30 px-3 py-2 text-xs opacity-70">
+          导入的规则会复制一份到 AI4SE 工作目录
+          <code class="mx-1">.dev-workflow/web-ui/rule_sets/</code>，
+          原 zip 或临时文件删除后规则仍然可用。
+        </div>
       </Form>
     </Modal>
-    <PathPickerModal
-      v-model:open="importFolderPickerOpen"
-      :initial-path="importFolder"
-      mode="dir"
-      title="选择导入目标目录"
-      @select="(p) => (importFolder = p)"
-    />
   </Page>
 </template>
 

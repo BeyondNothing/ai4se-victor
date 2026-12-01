@@ -220,7 +220,35 @@ macOS 上这些 CLI 通过 Warp 启动。**Warp 已在运行时会复用当前�
 2. 在项目向导或项目编辑里绑定它
 3. 各节点按 `ai-rules.yaml` 的配置注入对应规则
 
-规则正文通常在业务工程的 `sdd-loop-workflow-config/ai-rules/` 下。引擎侧也有一份通用的 `ai-rules/`，业务侧会覆盖它。
+### 7.1 规则会被复制一份
+
+导入 zip 时，规则**始终**解压到 AI4SE 工作目录：
+
+```text
+.dev-workflow/web-ui/rule_sets/<rule_set_id>-<名称>/
+```
+
+而不是你本地的原始路径。原因是临时目录（如 `/private/var/folders/...`）会被系统清理，规则一旦丢失，绑定的项目就跑不起来了。
+
+对于已经指向外部目录的 RuleSet，标题栏有 **复制到工作目录** 按钮：
+
+```mermaid
+flowchart LR
+  A["外部目录<br/>ai-rules/"] -->|"点击复制"| B["工作目录副本<br/>rule_sets/xxx/"]
+  B --> D["绑定项目自动改指向副本"]
+  A -.->|"之后被删除"| E["无影响"]
+  style B fill:#1a3d2e,stroke:#6f6,color:#fff
+  style E fill:#3d3a1a,stroke:#cc6,color:#fff
+```
+
+已托管的 RuleSet 在列表里带盾牌标记，标题栏显示 **已托管**。
+
+复制只处理规则文件（`.md` / `.yaml` / `.json` / `.txt`），跳过隐藏文件和二进制。重复点击是幂等的 —— 已在工作目录内会直接提示，不会重复复制。
+
+### 7.2 规则正文放哪
+
+- **业务级**（优先）：`<app_root>/sdd-loop-workflow-config/ai-rules/`
+- **引擎级**（兜底）：仓库内 `ai-rules/`
 
 ---
 
@@ -272,6 +300,7 @@ AI4SE_WARP_BRIDGE=0 ./start_ui.sh
 | `tasks.json` | 任务列表（含 `last_run_id`） |
 | `runs.json` | 运行记录（重启可恢复） |
 | `rule-sets.json` | RuleSet |
+| `rule_sets/<id>-<名称>/` | **规则副本**（导入的规则都落在这里，不依赖原始路径） |
 | `runtime/<project_id>/` | 单次 run 的运行时配置副本 |
 
 业务产出在 `<app_root>/docs/<需求名>/`，和 CLI 跑法完全一样。
