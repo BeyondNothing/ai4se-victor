@@ -35,7 +35,7 @@ import {
   Tooltip,
 } from 'ant-design-vue';
 
-import { renderMarkdown } from '#/utils/markdown';
+import { renderMarkdown, renderMermaidBlocks } from '#/utils/markdown';
 
 import PathPickerModal from './PathPickerModal.vue';
 import QaQualityPanel from './QaQualityPanel.vue';
@@ -50,6 +50,33 @@ const importRootPickerOpen = ref(false);
 const historyTableWrapRef = ref<HTMLElement | null>(null);
 const historyScrollY = ref(280);
 let historyResizeObserver: ResizeObserver | null = null;
+
+/* ── Markdown 渲染：v-html 之后异步补画 mermaid 图 ── */
+const sidebarMdRef = ref<HTMLElement | null>(null);
+const previewMdRef = ref<HTMLElement | null>(null);
+const previewLeftMdRef = ref<HTMLElement | null>(null);
+const previewRightMdRef = ref<HTMLElement | null>(null);
+
+watch(
+  () => sidebarPreview.content,
+  async () => {
+    await nextTick();
+    void renderMermaidBlocks(sidebarMdRef.value);
+  },
+);
+
+watch(
+  () => [artifactPreview.content, artifactPreview.rightContent, artifactPreview.mode],
+  async () => {
+    await nextTick();
+    if (artifactPreview.mode === 'diff') {
+      void renderMermaidBlocks(previewLeftMdRef.value);
+      void renderMermaidBlocks(previewRightMdRef.value);
+    } else {
+      void renderMermaidBlocks(previewMdRef.value);
+    }
+  },
+);
 
 function updateHistoryScrollY() {
   const el = historyTableWrapRef.value;
@@ -1029,6 +1056,7 @@ async function onViewRun(runId: string) {
                     </div>
                     <div
                       v-else-if="sidebarPreview.content && sidebarPreview.isMarkdown"
+                      ref="sidebarMdRef"
                       class="artifact-md min-h-0 flex-1 overflow-auto text-sm"
                       v-html="renderMarkdown(sidebarPreview.content)"
                     ></div>
@@ -1605,6 +1633,7 @@ async function onViewRun(runId: string) {
             <div class="mb-1 truncate text-xs opacity-45">A · {{ artifactPreview.path }}</div>
             <div
               v-if="artifactPreview.isMarkdown"
+              ref="previewLeftMdRef"
               class="md-preview max-h-[58vh] overflow-auto rounded-md border border-border/50 bg-muted/20 p-3 text-sm"
               v-html="renderMarkdown(artifactPreview.content || '')"
             />
@@ -1619,6 +1648,7 @@ async function onViewRun(runId: string) {
             </div>
             <div
               v-if="artifactPreview.isMarkdown"
+              ref="previewRightMdRef"
               class="md-preview max-h-[58vh] overflow-auto rounded-md border border-border/50 bg-muted/20 p-3 text-sm"
               v-html="renderMarkdown(artifactPreview.rightContent || '')"
             />
@@ -1634,6 +1664,7 @@ async function onViewRun(runId: string) {
         <Tag v-if="artifactPreview.truncated" color="warning" class="mb-2">已截断显示</Tag>
         <div
           v-if="artifactPreview.isMarkdown"
+          ref="previewMdRef"
           class="md-preview max-h-[65vh] overflow-auto rounded-md border border-border/50 bg-muted/20 p-3 text-sm"
           v-html="renderMarkdown(artifactPreview.content || '')"
         />
@@ -1794,6 +1825,191 @@ async function onViewRun(runId: string) {
   padding: 0.6rem;
   border-radius: 6px;
   background: hsl(var(--muted) / 0.45);
+}
+
+/* 表格：markdown 渲染出的 table 默认没有边框和内边距，长路径会把列挤塌 */
+.artifact-md :deep(table),
+.md-preview :deep(table) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0.6em 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.artifact-md :deep(thead),
+.md-preview :deep(thead) {
+  background: hsl(var(--muted) / 0.45);
+}
+
+.artifact-md :deep(th),
+.artifact-md :deep(td),
+.md-preview :deep(th),
+.md-preview :deep(td) {
+  min-width: 5.5em;
+  padding: 0.4em 0.65em;
+  border: 1px solid hsl(var(--border) / 0.7);
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.55;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.artifact-md :deep(th),
+.md-preview :deep(th) {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 单元格里的行内代码（常见于文件路径）不允许撑破列宽 */
+.artifact-md :deep(td code),
+.md-preview :deep(td code) {
+  word-break: break-all;
+  white-space: normal;
+}
+
+/* ── 代码块（highlight.js）── */
+.artifact-md :deep(.md-code-block),
+.md-preview :deep(.md-code-block) {
+  position: relative;
+  margin: 0.6em 0;
+  border: 1px solid hsl(var(--border) / 0.6);
+  border-radius: 6px;
+  overflow: hidden;
+  background: hsl(var(--muted) / 0.35);
+}
+
+.artifact-md :deep(.md-code-lang),
+.md-preview :deep(.md-code-lang) {
+  display: block;
+  padding: 0.2em 0.7em;
+  border-bottom: 1px solid hsl(var(--border) / 0.5);
+  background: hsl(var(--muted) / 0.5);
+  font-size: 11px;
+  line-height: 1.6;
+  opacity: 0.65;
+  text-transform: lowercase;
+}
+
+.artifact-md :deep(.md-code-block pre),
+.md-preview :deep(.md-code-block pre) {
+  margin: 0;
+  padding: 0.7rem 0.8rem;
+  overflow: auto;
+  background: transparent;
+  border-radius: 0;
+}
+
+.artifact-md :deep(.md-code-block code),
+.md-preview :deep(.md-code-block code) {
+  display: block;
+  padding: 0;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+/* highlight.js 令牌配色（暗色主题可读） */
+.artifact-md :deep(.hljs-comment),
+.artifact-md :deep(.hljs-quote),
+.md-preview :deep(.hljs-comment),
+.md-preview :deep(.hljs-quote) {
+  color: #6a9955;
+  font-style: italic;
+}
+
+.artifact-md :deep(.hljs-keyword),
+.artifact-md :deep(.hljs-selector-tag),
+.artifact-md :deep(.hljs-literal),
+.artifact-md :deep(.hljs-section),
+.artifact-md :deep(.hljs-link),
+.md-preview :deep(.hljs-keyword),
+.md-preview :deep(.hljs-selector-tag),
+.md-preview :deep(.hljs-literal),
+.md-preview :deep(.hljs-section),
+.md-preview :deep(.hljs-link) {
+  color: #c586c0;
+}
+
+.artifact-md :deep(.hljs-string),
+.artifact-md :deep(.hljs-title),
+.artifact-md :deep(.hljs-name),
+.artifact-md :deep(.hljs-type),
+.artifact-md :deep(.hljs-attribute),
+.artifact-md :deep(.hljs-symbol),
+.artifact-md :deep(.hljs-bullet),
+.artifact-md :deep(.hljs-addition),
+.artifact-md :deep(.hljs-variable),
+.artifact-md :deep(.hljs-template-tag),
+.artifact-md :deep(.hljs-template-variable),
+.md-preview :deep(.hljs-string),
+.md-preview :deep(.hljs-title),
+.md-preview :deep(.hljs-name),
+.md-preview :deep(.hljs-type),
+.md-preview :deep(.hljs-attribute),
+.md-preview :deep(.hljs-symbol),
+.md-preview :deep(.hljs-bullet),
+.md-preview :deep(.hljs-addition),
+.md-preview :deep(.hljs-variable),
+.md-preview :deep(.hljs-template-tag),
+.md-preview :deep(.hljs-template-variable) {
+  color: #ce9178;
+}
+
+.artifact-md :deep(.hljs-number),
+.artifact-md :deep(.hljs-regexp),
+.artifact-md :deep(.hljs-meta),
+.md-preview :deep(.hljs-number),
+.md-preview :deep(.hljs-regexp),
+.md-preview :deep(.hljs-meta) {
+  color: #b5cea8;
+}
+
+.artifact-md :deep(.hljs-built_in),
+.artifact-md :deep(.hljs-class .hljs-title),
+.md-preview :deep(.hljs-built_in),
+.md-preview :deep(.hljs-class .hljs-title) {
+  color: #4ec9b0;
+}
+
+.artifact-md :deep(.hljs-attr),
+.artifact-md :deep(.hljs-selector-class),
+.artifact-md :deep(.hljs-selector-id),
+.md-preview :deep(.hljs-attr),
+.md-preview :deep(.hljs-selector-class),
+.md-preview :deep(.hljs-selector-id) {
+  color: #9cdcfe;
+}
+
+/* ── mermaid 流程图 ── */
+.artifact-md :deep(.md-mermaid),
+.md-preview :deep(.md-mermaid) {
+  display: flex;
+  justify-content: center;
+  margin: 0.8em 0;
+  padding: 0.6rem;
+  border: 1px solid hsl(var(--border) / 0.5);
+  border-radius: 6px;
+  background: hsl(var(--muted) / 0.25);
+  overflow-x: auto;
+}
+
+.artifact-md :deep(.md-mermaid svg),
+.md-preview :deep(.md-mermaid svg) {
+  max-width: 100%;
+  height: auto;
+}
+
+.artifact-md :deep(.md-mermaid-error),
+.md-preview :deep(.md-mermaid-error) {
+  margin: 0;
+  font-size: 12px;
+  color: hsl(var(--destructive));
+  white-space: pre-wrap;
 }
 
 .log-panel :deep(mark.log-hl) {

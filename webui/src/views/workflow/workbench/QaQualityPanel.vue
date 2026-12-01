@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 import {
   Button,
@@ -15,7 +15,7 @@ import {
 
 import type { TaskInsights } from '#/api/workflow';
 
-import { renderMarkdown } from '#/utils/markdown';
+import { renderMarkdown, renderMermaidBlocks } from '#/utils/markdown';
 
 type CaseRow = NonNullable<
   NonNullable<TaskInsights['release_confidence']>['rows']
@@ -127,6 +127,19 @@ const basisHtml = computed(() => {
   const basis = confidence.value?.basis?.trim();
   if (!basis) return '';
   return renderMarkdown(basis);
+});
+
+const caseDetailRef = ref<HTMLElement | null>(null);
+const basisRef = ref<HTMLElement | null>(null);
+
+watch(caseDetailHtml, async () => {
+  await nextTick();
+  void renderMermaidBlocks(caseDetailRef.value);
+});
+
+watch(basisHtml, async () => {
+  await nextTick();
+  void renderMermaidBlocks(basisRef.value);
 });
 </script>
 
@@ -356,7 +369,7 @@ const basisHtml = computed(() => {
             <Tag v-if="activeCase.auto" class="m-0">可自动执行 {{ activeCase.auto }}</Tag>
           </div>
 
-          <div v-if="caseDetailHtml" class="qa-case-detail" v-html="caseDetailHtml"></div>
+          <div v-if="caseDetailHtml" ref="caseDetailRef" class="qa-case-detail" v-html="caseDetailHtml"></div>
           <div v-else class="rounded border border-border/40 p-3 text-xs opacity-60">
             测试用例文档里没有该用例的明细章节（可能只在报告结果表中出现）。
           </div>
@@ -379,7 +392,7 @@ const basisHtml = computed(() => {
         title="置信度评分依据"
         width="760px"
       >
-        <div v-if="basisHtml" class="qa-basis" v-html="basisHtml"></div>
+        <div v-if="basisHtml" ref="basisRef" class="qa-basis" v-html="basisHtml"></div>
         <div v-else class="text-xs opacity-60">报告中未找到置信度评估章节。</div>
       </Modal>
     </template>
@@ -455,6 +468,89 @@ const basisHtml = computed(() => {
   border-radius: 4px;
   padding: 1px 4px;
   font-size: 12px;
+}
+
+.qa-case-detail :deep(table) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin: 8px 0;
+}
+
+.qa-case-detail :deep(th),
+.qa-case-detail :deep(td) {
+  padding: 4px 8px;
+  border: 1px solid hsl(var(--border) / 50%);
+  text-align: left;
+  vertical-align: top;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.qa-case-detail :deep(th) {
+  background: hsl(var(--muted) / 40%);
+  font-weight: 600;
+}
+
+/* 代码块与 mermaid（两个容器共用） */
+.qa-case-detail :deep(.md-code-block),
+.qa-basis :deep(.md-code-block) {
+  position: relative;
+  margin: 8px 0;
+  border: 1px solid hsl(var(--border) / 0.6);
+  border-radius: 6px;
+  overflow: hidden;
+  background: hsl(var(--muted) / 0.35);
+}
+
+.qa-case-detail :deep(.md-code-lang),
+.qa-basis :deep(.md-code-lang) {
+  display: block;
+  padding: 2px 8px;
+  border-bottom: 1px solid hsl(var(--border) / 0.5);
+  background: hsl(var(--muted) / 0.5);
+  font-size: 10px;
+  line-height: 1.6;
+  opacity: 0.65;
+}
+
+.qa-case-detail :deep(.md-code-block pre),
+.qa-basis :deep(.md-code-block pre) {
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  background: transparent;
+}
+
+.qa-case-detail :deep(.md-code-block code),
+.qa-basis :deep(.md-code-block code) {
+  display: block;
+  padding: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.qa-case-detail :deep(.md-mermaid),
+.qa-basis :deep(.md-mermaid) {
+  display: flex;
+  justify-content: center;
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid hsl(var(--border) / 0.5);
+  border-radius: 6px;
+  background: hsl(var(--muted) / 0.25);
+  overflow-x: auto;
+}
+
+.qa-case-detail :deep(.md-mermaid svg),
+.qa-basis :deep(.md-mermaid svg) {
+  max-width: 100%;
+  height: auto;
 }
 
 .qa-basis {
