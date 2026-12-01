@@ -65,6 +65,17 @@ NODE_IDS = (
     "commit_code",
 )
 
+# 历史节点 ID 别名：改名后旧配置要能继续生效，避免规则被静默丢弃
+NODE_ID_ALIASES = {
+    "review_plan_and_tests": "review_plan",
+}
+
+
+def canonical_node_id(node_id: str) -> str:
+    """把历史节点 ID 归一成当前 ID；未识别的原样返回。"""
+    key = str(node_id or "").strip()
+    return NODE_ID_ALIASES.get(key, key)
+
 
 def _relative_or_absolute_rules_dir(app_root: str, resolved: Path) -> str:
     app = Path(app_root).expanduser().resolve()
@@ -256,6 +267,7 @@ class WebState:
         self._load_rule_sets()
         self._load_system_config()
         self._migrate_rule_sets_from_bindings()
+        self._migrate_node_id_aliases()
         self._load_tasks()
         self._load_runs()
 
@@ -278,18 +290,47 @@ class WebState:
 
     @staticmethod
     def _normalize_node_rules(raw: dict[str, Any] | None) -> dict[str, list[str]]:
+        """归一节点规则：迁移历史 ID、合并同节点、丢弃无法识别的 ID（记日志）。"""
         if not isinstance(raw, dict):
             return {}
         normalized: dict[str, list[str]] = {}
-        for node_id, rules in raw.items():
+        for raw_id, rules in raw.items():
+            node_id = canonical_node_id(raw_id)
             if node_id not in NODE_IDS:
+                logger.warning("忽略未知节点 ID 的规则配置: %s", raw_id)
                 continue
             if not isinstance(rules, list):
                 continue
             cleaned = [str(item).strip() for item in rules if str(item).strip()]
-            if cleaned:
-                normalized[str(node_id)] = cleaned
+            if not cleaned:
+                continue
+            # 别名迁移后可能与新 ID 撞车，合并去重
+            existing = normalized.get(node_id, [])
+            merged = list(dict.fromkeys([*existing, *cleaned]))
+            normalized[node_id] = merged
         return normalized
+
+    def _migrate_node_id_aliases(self) -> None:
+        """把持久化数据里的历史节点 ID 迁成当前 ID。"""
+        changed = False
+        for binding in self.bindings.values():
+            current = dict(binding.node_rules or {})
+            normalized = self._normalize_node_rules(current)
+            if normalized != current:
+                binding.node_rules = normalized
+                changed = True
+        if changed:
+            self._save_bindings()
+
+        rule_sets_changed = False
+        for rule_set in self.rule_sets.values():
+            current = dict(rule_set.node_rules or {})
+            normalized = self._normalize_node_rules(current)
+            if normalized != current:
+                rule_set.node_rules = normalized
+                rule_sets_changed = True
+        if rule_sets_changed:
+            self._save_rule_sets()
 
     def _resolve_binding_rules_dir(self, binding: ProjectBinding) -> Path:
         rules_dir = (binding.ai_rules_dir or "ai-rules").strip()
@@ -1052,30 +1093,6 @@ class WebApp:
         insights["task_id"] = task_id
         insights["task_name"] = task.get("task_name") or ""
         return insights
-
-    def _rule_set_system_md(self, rule_set_id: str) -> dict[str, Any]:
-        rule_set = self.state.get_rule_set(rule_set_id)
-        path = Path(rule_set.folder_path).expanduser().resolve() / "system.md"
-        content = path.read_text(encoding="utf-8") if path.is_file() else ""
-        return {
-            "rule_set_id": rule_set_id,
-            "path": str(path),
-            "exists": path.is_file(),
-            "content": content,
-        }
-
-    def _save_rule_set_system_md(self, rule_set_id: str, content: str) -> dict[str, Any]:
-        rule_set = self.state.get_rule_set(rule_set_id)
-        folder = Path(rule_set.folder_path).expanduser().resolve()
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "system.md"
-        path.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
-        return {
-            "rule_set_id": rule_set_id,
-            "path": str(path),
-            "exists": True,
-            "content": path.read_text(encoding="utf-8"),
-        }
 
     def _projects_for_rule_path(self, folder_path: str) -> list[dict[str, Any]]:
         target = str(Path(folder_path).expanduser().resolve())
@@ -3668,10 +3685,6 @@ class WebApp:
             self._send_json(handler, HTTPStatus.OK, self.task_priority_board(project_id))
             return
 
-        if len(parts) == 4 and parts[0] == "api" and parts[1] == "rule-sets" and parts[3] == "system-md":
-            self._send_json(handler, HTTPStatus.OK, self._rule_set_system_md(parts[2]))
-            return
-
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "rule-sets" and parts[3] == "export":
             data, filename = self.export_rule_set_zip(parts[2])
             self._send_bytes(
@@ -4128,14 +4141,6 @@ class WebApp:
                 create_folder=bool(payload.get("create_folder", False)),
             )
             self._send_json(handler, HTTPStatus.OK, {"rule_set": updated})
-            return
-
-        if len(parts) == 4 and parts[0] == "api" and parts[1] == "rule-sets" and parts[3] == "system-md":
-            payload = self._read_json_body(handler)
-            if "content" not in payload:
-                raise ValueError("content is required")
-            saved = self._save_rule_set_system_md(parts[2], str(payload.get("content") or ""))
-            self._send_json(handler, HTTPStatus.OK, saved)
             return
 
         self._send_json(handler, HTTPStatus.NOT_FOUND, {"error": "Not found"})

@@ -42,8 +42,8 @@
 
 当用户在本会话中**明确提出反馈/修正意见**（针对项目规范、约定、分层、复用、测试策略等；单纯「确认 / 继续 / 没问题」不算）时：
 
-1. **读配置定位**：打开业务根 `sdd-loop-workflow-config/ai-rules.yaml`，根据 `ai_rules_dir` 与 `nodes` 确定候选扩展 rule；到 `sdd-loop-workflow-config/<ai_rules_dir>/` 读取对应 `.md`（含已有 `system.md`）。
-2. **归属判断** → **先找冲突再改（禁止一味追加）** → **先确认再写入**；无法归属则写入 `system.md`（过长先压缩再确认）。
+1. **读配置定位**：打开业务根 `sdd-loop-workflow-config/ai-rules.yaml`，根据 `ai_rules_dir` 与 `nodes` 确定候选扩展 rule；到 `sdd-loop-workflow-config/<ai_rules_dir>/` 读取对应 `.md`。
+2. **归属判断** → **先找冲突再改（禁止一味追加）** → **先确认再写入**；无法归属时先问用户该放进哪个规则文件，新建后提醒其加入 `nodes` 列表才会生效。
 3. **范围**：只改业务根 `sdd-loop-workflow-config/`，勿改引擎 `prompts/`。
 
 ## 工程结构

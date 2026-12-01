@@ -250,6 +250,10 @@ flowchart LR
 - **业务级**（优先）：`<app_root>/sdd-loop-workflow-config/ai-rules/`
 - **引擎级**（兜底）：仓库内 `ai-rules/`
 
+**只有被 `ai-rules.yaml` 的 `nodes.<节点ID>` 列出的文件才会被注入。** 目录里躺着的 md 不会自动生效。
+
+节点 ID 必须是当前流水线里的 ID（见 README §4.2）。历史 ID 会被自动迁移，例如 `review_plan_and_tests` → `review_plan`；无法识别的 ID 会打日志并忽略。
+
 ---
 
 ## 8. macOS 权限（重要）

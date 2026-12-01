@@ -1,7 +1,6 @@
 import { computed, onMounted, ref } from 'vue';
 
 import { Modal, message } from 'ant-design-vue';
-
 import {
   type ProjectBinding,
   type RuleSetItem,
@@ -16,11 +15,6 @@ export function useRuleDirs() {
   const bindModalOpen = ref(false);
   const createModalOpen = ref(false);
   const files = ref<string[]>([]);
-  const systemMd = ref('');
-  const systemMdPath = ref('');
-  const systemMdExists = ref(false);
-  const systemMdDirty = ref(false);
-  const savingSystemMd = ref(false);
   const importModalOpen = ref(false);
   const importName = ref('');
   const importZipBase64 = ref('');
@@ -57,62 +51,15 @@ export function useRuleDirs() {
     }
   }
 
-  async function loadSystemMd(ruleSetId: string) {
-    try {
-      const data = await workflowApi.getRuleSetSystemMd(ruleSetId);
-      systemMd.value = data.content || '';
-      systemMdPath.value = data.path || '';
-      systemMdExists.value = !!data.exists;
-      systemMdDirty.value = false;
-    } catch {
-      systemMd.value = '';
-      systemMdPath.value = '';
-      systemMdExists.value = false;
-      systemMdDirty.value = false;
-    }
-  }
-
-  async function saveSystemMd() {
-    if (!selectedRuleSet.value) return;
-    savingSystemMd.value = true;
-    try {
-      const data = await workflowApi.saveRuleSetSystemMd(
-        selectedRuleSet.value.rule_set_id,
-        systemMd.value,
-      );
-      systemMd.value = data.content || '';
-      systemMdPath.value = data.path || '';
-      systemMdExists.value = true;
-      systemMdDirty.value = false;
-      message.success('system.md 已保存');
-      await loadFiles(selectedRuleSet.value.resolved_path);
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      savingSystemMd.value = false;
-    }
-  }
-
-  function onSystemMdInput(value: string) {
-    systemMd.value = value;
-    systemMdDirty.value = true;
-  }
-
   async function refreshAll() {
     loading.value = true;
     try {
       await Promise.all([loadProjects(), loadRuleSets()]);
       const current = selectedRuleSet.value;
       if (current?.resolved_path) {
-        await Promise.all([
-          loadFiles(current.resolved_path),
-          loadSystemMd(current.rule_set_id),
-        ]);
+        await loadFiles(current.resolved_path);
       } else {
         files.value = [];
-        systemMd.value = '';
-        systemMdPath.value = '';
-        systemMdExists.value = false;
       }
     } catch (e) {
       message.error(String(e));
@@ -126,7 +73,6 @@ export function useRuleDirs() {
     const hit = ruleSets.value.find((item) => item.rule_set_id === ruleSetId);
     if (hit?.resolved_path) {
       loadFiles(hit.resolved_path);
-      loadSystemMd(hit.rule_set_id);
     }
   }
 
@@ -274,7 +220,6 @@ export function useRuleDirs() {
     loading,
     onBindSaved,
     onImportFileChange,
-    onSystemMdInput,
     openBindModal,
     openCreateModal,
     openImportModal,
@@ -282,15 +227,9 @@ export function useRuleDirs() {
     refreshAll,
     ruleSets,
     saveNodeRules,
-    saveSystemMd,
-    savingSystemMd,
     selectRuleSet,
     selectedId,
     selectedRuleSet,
     submitImport,
-    systemMd,
-    systemMdDirty,
-    systemMdExists,
-    systemMdPath,
   };
 }

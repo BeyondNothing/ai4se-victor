@@ -230,13 +230,6 @@ export interface TaskInsights {
   case_catalog_size?: number;
 }
 
-export interface SystemMdContent {
-  rule_set_id: string;
-  path: string;
-  exists: boolean;
-  content: string;
-}
-
 export interface McpSettings {
   path: string;
   meta: Record<string, string>;
@@ -709,13 +702,6 @@ export const workflowApi = {
     rawFetch<{ dir: string; files: string[]; file_count: number }>(
       `/api/rule-files?path=${encodeURIComponent(path)}`,
     ),
-  getRuleSetSystemMd: (ruleSetId: string) =>
-    rawFetch<SystemMdContent>(`/api/rule-sets/${ruleSetId}/system-md`),
-  saveRuleSetSystemMd: (ruleSetId: string, content: string) =>
-    rawFetch<SystemMdContent>(`/api/rule-sets/${ruleSetId}/system-md`, {
-      method: 'PUT',
-      body: JSON.stringify({ content }),
-    }),
   getProjectRules: (projectId: string) =>
     rawFetch<{ project_id: string; ai_rules_dir: string; node_rules: Record<string, string[]> }>(
       `/api/projects/${projectId}/rules`,
