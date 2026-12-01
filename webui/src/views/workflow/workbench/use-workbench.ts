@@ -731,6 +731,13 @@ export function useWorkbench() {
     form.taskName = task.task_name;
     form.prdPath = task.requirement_prd_path;
     form.requirement = task.requirement_text;
+    // 切换任务时清空预览，回到「全部产物」清单
+    sidebarNodeId.value = '';
+    sidebarPreview.nodeId = '';
+    sidebarPreview.path = '';
+    sidebarPreview.content = '';
+    sidebarPreview.error = '';
+    sidebarPreview.truncated = false;
     syncSelectedRun(true);
     await loadTaskInsights(taskId);
   }

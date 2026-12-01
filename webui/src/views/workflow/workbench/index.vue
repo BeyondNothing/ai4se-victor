@@ -38,6 +38,7 @@ import {
 import { renderMarkdown, renderMermaidBlocks } from '#/utils/markdown';
 
 import PathPickerModal from './PathPickerModal.vue';
+import NodePipeline from './NodePipeline.vue';
 import QaQualityPanel from './QaQualityPanel.vue';
 import { useWorkbench } from './use-workbench';
 
@@ -233,14 +234,6 @@ function qaTagText(status: string) {
   return '';
 }
 
-const nodeColumns = [
-  { title: '#', dataIndex: 'index', width: 44, align: 'center' as const },
-  { title: '节点', dataIndex: 'name', width: 140, ellipsis: true },
-  { title: '标识', dataIndex: 'id', ellipsis: true },
-  { title: '状态', dataIndex: 'status', width: 96 },
-  { title: '产物', dataIndex: 'artifact', ellipsis: true },
-  { title: '', dataIndex: 'action', width: 280 },
-];
 
 const boardBucketMeta: Array<{
   key: 'stuck' | 'awaiting' | 'ready' | 'running' | 'other';
@@ -254,18 +247,67 @@ const boardBucketMeta: Array<{
   { key: 'other', title: '其他', color: 'default' },
 ];
 
-const nodeTableData = computed(() =>
-  nodeStatuses.value.map((node, index) => ({
-    key: node.id,
-    index: index + 1,
-    name: node.name,
+/** 节点流用：状态 + 是否有产物 */
+const pipelineNodes = computed(() =>
+  nodeStatuses.value.map((node) => ({
     id: node.id,
+    name: node.name,
     status: node.status,
-    artifact: node.artifact || '—',
-    hasArtifact: !!node.artifact,
-    nodeId: node.id,
+    artifact: node.artifact || '',
   })),
 );
+
+const selectedPipelineNode = computed(
+  () => pipelineNodes.value.find((n) => n.id === highlightedNodeId.value) || null,
+);
+
+/** 产物清单：当前 run 已产出的全部文档，未选中节点时展示 */
+const artifactItems = computed(() =>
+  nodeStatuses.value
+    .filter((node) => !!node.artifact)
+    .map((node) => ({
+      nodeId: node.id,
+      nodeName: node.name,
+      path: node.artifact,
+      fileName: node.artifact.split('/').pop() || node.artifact,
+      status: node.status,
+    })),
+);
+
+/** 当前预览节点对应的中文名 */
+const sidebarNodeName = computed(() => {
+  const nodeId = sidebarPreview.nodeId;
+  if (!nodeId) return '';
+  return pipelineNodes.value.find((n) => n.id === nodeId)?.name || nodeId;
+});
+
+const NODE_STATUS_TEXT: Record<string, string> = {
+  completed: '已完成',
+  running: '运行中',
+  failed: '失败',
+  skipped: '跳过',
+  queued: '未开始',
+};
+
+function nodeStatusText(status: string) {
+  return NODE_STATUS_TEXT[status] || status;
+}
+
+/** 点节点：右侧默认展示产物；传空字符串则回到「全部产物」清单 */
+async function onPipelineNodeSelect(nodeId: string) {
+  highlightedNodeId.value = nodeId;
+  const node = pipelineNodes.value.find((n) => n.id === nodeId);
+  if (!node?.artifact) {
+    sidebarNodeId.value = '';
+    sidebarPreview.nodeId = '';
+    sidebarPreview.content = '';
+    sidebarPreview.path = '';
+    sidebarPreview.error = '';
+    sidebarPreview.truncated = false;
+    return;
+  }
+  await loadSidebarArtifact(nodeId);
+}
 
 const runHistoryColumns = [
   { title: '对比', dataIndex: 'compare', width: 64 },
@@ -855,15 +897,88 @@ async function onViewRun(runId: string) {
 
             <Tabs.TabPane key="pipeline" tab="流水线">
               <div
-                class="pipeline-panel grid h-full min-h-0 gap-3 overflow-hidden lg:grid-cols-[minmax(0,1fr)_minmax(280px,36%)]"
+                class="pipeline-panel grid h-full min-h-0 gap-3 overflow-hidden lg:grid-cols-[minmax(0,1fr)_minmax(320px,40%)]"
               >
-                <div class="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-1">
-                <Card
-                  v-if="runTimeline.length"
-                  size="small"
-                  class="shrink-0"
-                  title="运行时间线"
+                <div
+                  ref="pipelineScrollRef"
+                  class="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-1"
                 >
+                  <Card v-if="selectedTaskId" class="shrink-0" size="small">
+                    <template #title>
+                      <span>流程节点</span>
+                      <Tag v-if="selectedRun" class="ml-2 m-0" :color="statusColor(selectedRun.status)">
+                        {{ statusLabel(selectedRun) }}
+                      </Tag>
+                    </template>
+                    <NodePipeline
+                      :disabled="!selectedTaskId"
+                      :nodes="pipelineNodes"
+                      :selected-id="highlightedNodeId"
+                      @select="onPipelineNodeSelect"
+                    />
+                    <div v-if="!selectedRun" class="mt-2 text-xs opacity-40">
+                      尚无执行记录，点节点可查看文档产物
+                    </div>
+                  </Card>
+
+                  <Card v-if="selectedPipelineNode" class="node-action-panel shrink-0" size="small">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-sm font-semibold">{{ selectedPipelineNode.name }}</span>
+                      <Tag class="m-0" :color="statusColor(selectedPipelineNode.status)">
+                        {{ nodeStatusText(selectedPipelineNode.status) }}
+                      </Tag>
+                      <span
+                        v-if="selectedPipelineNode.artifact"
+                        class="truncate text-[11px] opacity-45"
+                        :title="selectedPipelineNode.artifact"
+                      >
+                        {{ selectedPipelineNode.artifact }}
+                      </span>
+
+                      <Space :size="6" class="ml-auto">
+                        <Button
+                          v-if="selectedPipelineNode.artifact"
+                          size="small"
+                          @click="previewArtifact(selectedPipelineNode.id, { modal: true })"
+                        >
+                          <IconifyIcon class="mr-1" icon="lucide:maximize-2" />
+                          弹窗查看
+                        </Button>
+                        <Button
+                          v-if="selectedPipelineNode.artifact"
+                          size="small"
+                          @click="openArtifact(selectedPipelineNode.id)"
+                        >
+                          <IconifyIcon class="mr-1" icon="lucide:external-link" />
+                          系统打开
+                        </Button>
+                        <Button
+                          :disabled="!selectedTaskId || canCancelSelected"
+                          size="small"
+                          @click="resumeFromNode(selectedPipelineNode.id)"
+                        >
+                          从此续跑
+                        </Button>
+                        <Button
+                          :disabled="!selectedTaskId || canCancelSelected"
+                          size="small"
+                          @click="runSingleNode(selectedPipelineNode.id)"
+                        >
+                          只跑一步
+                        </Button>
+                        <Button size="small" type="text" @click="highlightedNodeId = ''">
+                          <IconifyIcon icon="lucide:x" />
+                        </Button>
+                      </Space>
+                    </div>
+                  </Card>
+
+                  <Card
+                    v-if="runTimeline.length"
+                    size="small"
+                    class="shrink-0"
+                    title="运行时间线"
+                  >
                   <Timeline class="run-timeline px-1">
                     <Timeline.Item
                       v-for="(ev, idx) in runTimeline"
@@ -918,76 +1033,6 @@ async function onViewRun(runId: string) {
                   </Timeline>
                 </Card>
 
-                <Table
-                  :columns="nodeColumns"
-                  :custom-row="
-                    (record) => ({
-                      'data-node-id': record.nodeId,
-                      class:
-                        record.nodeId === highlightedNodeId ? 'node-row--hl' : undefined,
-                    })
-                  "
-                  :data-source="nodeTableData"
-                  :pagination="false"
-                  class="min-h-0 shrink-0"
-                  row-key="key"
-                  size="small"
-                >
-                  <template #bodyCell="{ column, record }">
-                    <template v-if="column.dataIndex === 'status'">
-                      <Tag :color="statusColor(record.status)" class="m-0">
-                        {{ record.status }}
-                      </Tag>
-                    </template>
-                    <template v-else-if="column.dataIndex === 'action'">
-                      <Space :size="0" wrap>
-                        <Button
-                          v-if="record.hasArtifact"
-                          size="small"
-                          type="link"
-                          @click="loadSidebarArtifact(record.nodeId)"
-                        >
-                          侧栏
-                        </Button>
-                        <Button
-                          v-if="record.hasArtifact"
-                          size="small"
-                          type="link"
-                          @click="previewArtifact(record.nodeId, { modal: true })"
-                        >
-                          弹窗
-                        </Button>
-                        <Button
-                          v-if="record.hasArtifact"
-                          size="small"
-                          type="link"
-                          @click="openArtifact(record.nodeId)"
-                        >
-                          打开
-                        </Button>
-                        <Button
-                          :disabled="!selectedTaskId || canCancelSelected"
-                          size="small"
-                          type="link"
-                          @click="resumeFromNode(record.nodeId)"
-                        >
-                          从此续跑
-                        </Button>
-                        <Button
-                          :disabled="!selectedTaskId || canCancelSelected"
-                          size="small"
-                          type="link"
-                          @click="runSingleNode(record.nodeId)"
-                        >
-                          只跑一步
-                        </Button>
-                      </Space>
-                    </template>
-                  </template>
-                  <template #emptyText>
-                    <Empty description="执行工作流后显示节点状态" />
-                  </template>
-                </Table>
                 </div>
 
                 <Card
@@ -995,25 +1040,28 @@ async function onViewRun(runId: string) {
                   size="small"
                 >
                   <template #title>
-                    <span>产物速览</span>
-                    <Tag v-if="sidebarPreview.nodeId" class="ml-2 m-0" color="blue">
-                      {{ sidebarPreview.nodeId }}
+                    <span>{{ sidebarPreview.nodeId ? '产物预览' : '全部产物' }}</span>
+                    <Tag
+                      v-if="sidebarPreview.nodeId"
+                      class="preview-title-tag m-0"
+                      color="blue"
+                    >
+                      {{ sidebarNodeName }}
+                    </Tag>
+                    <Tag v-else class="preview-title-tag m-0">
+                      {{ artifactItems.length }} 个
                     </Tag>
                   </template>
                   <template #extra>
                     <Space :size="4">
-                      <Select
-                        :disabled="!artifactNodeOptions.length"
-                        :options="artifactNodeOptions"
-                        :value="sidebarNodeId || undefined"
-                        allow-clear
-                        class="w-[140px]"
-                        placeholder="选节点"
+                      <Button
+                        v-if="sidebarPreview.nodeId"
                         size="small"
-                        @change="
-                          (v) => v && loadSidebarArtifact(String(v))
-                        "
-                      />
+                        type="link"
+                        @click="onPipelineNodeSelect('')"
+                      >
+                        返回列表
+                      </Button>
                       <Button
                         :disabled="!sidebarPreview.content"
                         size="small"
@@ -1023,7 +1071,8 @@ async function onViewRun(runId: string) {
                             previewArtifact(sidebarPreview.nodeId, { modal: true })
                         "
                       >
-                        放大
+                        <IconifyIcon class="mr-1" icon="lucide:maximize-2" />
+                        弹窗
                       </Button>
                     </Space>
                   </template>
@@ -1064,12 +1113,49 @@ async function onViewRun(runId: string) {
                       v-else-if="sidebarPreview.content"
                       class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-mono text-[11px]"
                     >{{ sidebarPreview.content }}</pre>
-                    <Empty
+                    <div
                       v-else
-                      class="my-6"
-                      description="点「侧栏」或时间线节点预览"
-                      :image-style="{ height: 40 }"
-                    />
+                      class="flex min-h-0 flex-1 flex-col"
+                    >
+                      <div
+                        v-if="artifactItems.length"
+                        class="mb-2 flex shrink-0 items-center gap-2 text-[11px] opacity-50"
+                      >
+                        全部产物 {{ artifactItems.length }} 个 · 点击查看
+                      </div>
+                      <div
+                        v-if="artifactItems.length"
+                        class="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1"
+                      >
+                        <button
+                          v-for="item in artifactItems"
+                          :key="item.nodeId"
+                          class="artifact-item"
+                          type="button"
+                          @click="onPipelineNodeSelect(item.nodeId)"
+                        >
+                          <IconifyIcon
+                            class="artifact-item__icon"
+                            icon="lucide:file-text"
+                          />
+                          <span class="artifact-item__body">
+                            <span class="artifact-item__name">{{ item.fileName }}</span>
+                            <span class="artifact-item__meta">
+                              {{ item.nodeName }}
+                            </span>
+                          </span>
+                          <span class="artifact-item__open">
+                            <IconifyIcon icon="lucide:chevron-right" />
+                          </span>
+                        </button>
+                      </div>
+                      <Empty
+                        v-else
+                        class="my-auto"
+                        description="暂无产物，先执行任务或点节点查看"
+                        :image-style="{ height: 40 }"
+                      />
+                    </div>
                   </div>
                 </Card>
               </div>
@@ -1784,6 +1870,81 @@ async function onViewRun(runId: string) {
 
 .pipeline-panel {
   overscroll-behavior: contain;
+}
+
+.node-action-panel {
+  border-color: hsl(var(--primary) / 35%);
+  background: hsl(var(--primary) / 5%);
+}
+
+/* 标题里的标签：与标题文字留出间距 */
+.preview-title-tag {
+  margin-left: 8px;
+}
+
+/* 产物清单项 */
+.artifact-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid hsl(var(--border) / 60%);
+  border-radius: 7px;
+  background: hsl(var(--card));
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.artifact-item:hover {
+  border-color: hsl(var(--primary) / 45%);
+  background: hsl(var(--muted) / 40%);
+}
+
+.artifact-item__icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  opacity: 0.45;
+}
+
+.artifact-item__body {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.artifact-item__name {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-item__meta {
+  overflow: hidden;
+  font-size: 10.5px;
+  opacity: 0.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-item__open {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  opacity: 0.3;
+}
+
+.artifact-item__open :deep(svg) {
+  width: 14px;
+  height: 14px;
 }
 
 .artifact-sidebar {
