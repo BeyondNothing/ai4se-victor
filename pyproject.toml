@@ -3,9 +3,9 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ai4se-sdd-loop-workflow"
+name = "ai4se-victor"
 version = "0.1.0"
-description = "LangGraph workflow: requirement → plan → tasks → code → tests"
+description = "Victor — LangGraph workflow: requirement → plan → tasks → code → tests"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

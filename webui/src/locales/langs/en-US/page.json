@@ -13,8 +13,8 @@
     "workspace": "Workspace"
   },
   "workflow": {
-    "title": "SDD Workbench",
-    "workbench": "Task Workbench",
+    "title": "Victor Console",
+    "workbench": "Victor Console",
     "ruleDirs": "Rule Directories",
     "metrics": "Run Metrics",
     "settings": "System Settings",

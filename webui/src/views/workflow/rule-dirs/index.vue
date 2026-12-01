@@ -138,7 +138,7 @@ const {
               </Tag>
               <Tooltip
                 v-if="!selectedRuleSet.managed"
-                title="复制到 AI4SE 工作目录，原目录被删也不影响"
+                title="复制到 Victor 工作目录，原目录被删也不影响"
               >
                 <Button :loading="loading" @click="copyToStore()">
                   <IconifyIcon class="mr-1" icon="lucide:copy" />
@@ -246,7 +246,7 @@ const {
           <Input v-model:value="importName" placeholder="可选，默认用 zip 名" />
         </Form.Item>
         <div class="rounded border border-border/60 bg-muted/30 px-3 py-2 text-xs opacity-70">
-          导入的规则会复制一份到 AI4SE 工作目录
+          导入的规则会复制一份到 Victor 工作目录
           <code class="mx-1">.dev-workflow/web-ui/rule_sets/</code>，
           原 zip 或临时文件删除后规则仍然可用。
         </div>

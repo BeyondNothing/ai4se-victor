@@ -274,7 +274,7 @@ export interface RuleSetItem {
   file_count: number;
   files: string[];
   exists: boolean;
-  /** true = 已复制到 AI4SE 工作目录，不受原始路径删除影响 */
+  /** true = 已复制到 Victor 工作目录，不受原始路径删除影响 */
   managed?: boolean;
 }
 

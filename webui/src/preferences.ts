@@ -1,7 +1,7 @@
 import { defineOverridesPreferences } from '@vben/preferences';
 
 /**
- * AI4SE 操作台：保留 Vben 左侧导航
+ * Victor 操作台：保留 Vben 左侧导航
  */
 export const overridesPreferences = defineOverridesPreferences({
   app: {

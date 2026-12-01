@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch web workbench for AI4SE workflow."""
+"""Launch the Victor console."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from src.webapp import serve_web_ui
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run AI4SE workflow web workbench")
+    parser = argparse.ArgumentParser(description="Run the Victor console")
     parser.add_argument("--host", default="127.0.0.1", help="Host to bind")
     parser.add_argument("--port", type=int, default=8787, help="Port to bind")
     args = parser.parse_args()

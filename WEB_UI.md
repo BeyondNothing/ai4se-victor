@@ -1,6 +1,6 @@
-# Web 操作台使用指南
+# Victor 使用指南
 
-在浏览器里管项目、跑流水线、看产物、处理 QA。
+在浏览器里管项目、跑流水线、看产物、处理 QA、收飞书通知。
 
 面向**日常操作**。流水线每一步在做什么、产出文档长什么样，见 [README.md](./README.md)。
 
@@ -11,8 +11,8 @@
 ## 1. 启动
 
 ```bash
-git clone https://github.com/BeyondNothing/loop-ai-sdd-workflow-with-ui.git
-cd loop-ai-sdd-workflow-with-ui
+git clone https://github.com/BeyondNothing/ai4se-victor.git
+cd ai4se-victor
 ./start_ui.sh
 ```
 

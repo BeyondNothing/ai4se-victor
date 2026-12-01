@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# start.sh — 创建虚拟环境、安装依赖并启动 ai4se-sdd-loop-workflow
+# start.sh — 创建虚拟环境、安装依赖并启动 Victor
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -220,7 +220,7 @@ source "$VENV_DIR/bin/activate"
 if [[ "$SKIP_INSTALL" -eq 0 ]]; then
   echo "==> 升级 pip"
   python -m pip install --upgrade pip >/dev/null
-  echo "==> 安装 ai4se-sdd-loop-workflow（editable，含 langgraph 等依赖）"
+  echo "==> 安装 Victor（editable，含 langgraph 等依赖）"
   pip install -e .
 else
   echo "==> 跳过依赖安装 (--skip-install)"

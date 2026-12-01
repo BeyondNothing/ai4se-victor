@@ -45,7 +45,7 @@ def skill_template_path(engine: Path) -> Path:
     return path
 
 
-ENGINE_DIR_NAME = "ai4se-sdd-loop-workflow"
+ENGINE_DIR_NAME = "ai4se-victor"
 
 
 def _is_engine(path: Path) -> bool:
@@ -82,12 +82,12 @@ def find_engine_root(explicit: Path | None) -> Path:
     if _is_engine(cwd):
         return cwd
 
-    # 业务项目根下嵌套 clone：<app>/ai4se-sdd-loop-workflow/
+    # 业务项目根下嵌套 clone：<app>/ai4se-victor/
     found = _pick_engine_among(list(cwd.iterdir()))
     if found:
         return found
 
-    # 与业务项目同级：<parent>/ai4se-sdd-loop-workflow/
+    # 与业务项目同级：<parent>/ai4se-victor/
     parent = cwd.parent
     sibling = parent / ENGINE_DIR_NAME
     if _is_engine(sibling):

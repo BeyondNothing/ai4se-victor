@@ -1,4 +1,6 @@
-# AI4SE SDD Loop Workflow
+# Victor
+
+> **ai4se-victor** —— Victor 意为「胜利者」。把需求变成可评审代码的工程化流水线，每一程都稳稳走到终点。
 
 把「一句需求」变成「可评审的代码」的工程化流水线。
 
@@ -73,8 +75,8 @@ flowchart TD
 ### 1.3 方式一：Web 操作台（推荐日常使用）
 
 ```bash
-git clone https://github.com/BeyondNothing/loop-ai-sdd-workflow-with-ui.git
-cd loop-ai-sdd-workflow-with-ui
+git clone https://github.com/BeyondNothing/ai4se-victor.git
+cd ai4se-victor
 ./start_ui.sh
 ```
 
@@ -97,13 +99,13 @@ lsof -i :8787 -t | xargs kill              # 端口被占用
 
 ```bash
 cd <你的业务工程根>
-python -m src.cli init --workflow-root /path/to/loop-ai-sdd-workflow-with-ui
+python -m src.cli init --workflow-root /path/to/ai4se-victor
 ```
 
 然后在仓库根跑流水线：
 
 ```bash
-cd /path/to/loop-ai-sdd-workflow-with-ui
+cd /path/to/ai4se-victor
 ./start.sh --name my-feature --file ../docs/requirements/my-feature.md
 ```
 
@@ -495,7 +497,7 @@ Vben 模板自带的部分文件有历史类型错误（`packages/effects/layout
 ## 10. 仓库结构
 
 ```text
-loop-ai-sdd-workflow-with-ui/
+ai4se-victor/
 ├── README.md                   # 本文
 ├── WEB_UI.md                   # Web 操作台使用指南
 │
