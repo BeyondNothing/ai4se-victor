@@ -455,58 +455,6 @@ export const workflowApi = {
     }),
   deleteProject: (id: string) =>
     rawFetch<{ deleted: string }>(`/api/projects/${id}`, { method: 'DELETE' }),
-  exportProject: async (projectId: string, opts: { include_runs?: boolean } = {}) => {
-    const q = new URLSearchParams();
-    // 默认不含 runs，减小体积
-    q.set('include_runs', opts.include_runs ? '1' : '0');
-    const suffix = `?${q}`;
-    const res = await fetch(`/api/projects/${projectId}/export${suffix}`);
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
-    }
-    const blob = await res.blob();
-    const disposition = res.headers.get('Content-Disposition') || '';
-    const match = /filename="([^"]+)"/.exec(disposition);
-    return { blob, filename: match?.[1] || `project-${projectId}.zip` };
-  },
-  importProject: async (opts: {
-    file: Blob;
-    app_root: string;
-    name?: string;
-    create_app_root?: boolean;
-    include_runs?: boolean;
-    max_runs?: number;
-  }) => {
-    const q = new URLSearchParams();
-    q.set('app_root', opts.app_root);
-    if (opts.name) q.set('name', opts.name);
-    if (opts.create_app_root) q.set('create_app_root', '1');
-    // 默认不导入 runs
-    if (opts.include_runs) q.set('include_runs', '1');
-    if (opts.max_runs != null) q.set('max_runs', String(opts.max_runs));
-    const res = await fetch(`/api/projects/import?${q}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/zip' },
-      body: opts.file,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
-    }
-    return data as {
-      project: ProjectBinding;
-      tasks: TaskItem[];
-      written: string[];
-      file_count: number;
-      task_count: number;
-      run_count: number;
-      include_runs: boolean;
-      zip_bytes: number;
-      max_zip_bytes: number;
-      manifest: Record<string, unknown>;
-    };
-  },
   getTasks: (projectId: string) =>
     rawFetch<{ tasks: TaskItem[] }>(`/api/projects/${projectId}/tasks`),
   getTaskInsights: (projectId: string, taskId: string) =>
@@ -538,10 +486,27 @@ export const workflowApi = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
-  deleteTask: (projectId: string, taskId: string) =>
-    rawFetch<{ deleted: string }>(`/api/projects/${projectId}/tasks/${taskId}`, {
+  deleteTask: (projectId: string, taskId: string, opts: { delete_artifacts?: boolean } = {}) => {
+    const suffix = opts.delete_artifacts ? '?delete_artifacts=1' : '';
+    return rawFetch<{
+      deleted: string;
+      artifacts: {
+        removed: boolean;
+        reason: string;
+        docs_path: string;
+        file_count?: number;
+      };
+    }>(`/api/projects/${projectId}/tasks/${taskId}${suffix}`, {
       method: 'DELETE',
-    }),
+    });
+  },
+  getTaskArtifacts: (projectId: string, taskId: string) =>
+    rawFetch<{
+      docs_path: string;
+      exists: boolean;
+      file_count: number;
+      has_artifacts: boolean;
+    }>(`/api/projects/${projectId}/tasks/${taskId}/artifacts`),
   getProjectHealth: (projectId: string) =>
     rawFetch<ProjectHealth>(`/api/projects/${projectId}/health`),
   fixProjectHealth: (projectId: string) =>

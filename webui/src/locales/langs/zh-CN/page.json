@@ -13,11 +13,12 @@
     "workspace": "工作台"
   },
   "workflow": {
-    "title": "Victor 操作台",
-    "workbench": "Victor 操作台",
+    "title": "AI4SE Victor",
+    "workbench": "操作台",
     "ruleDirs": "规则目录",
     "metrics": "运行指标",
     "settings": "系统设置",
-    "board": "任务看板"
+    "board": "任务看板",
+    "guide": "系统说明"
   }
 }

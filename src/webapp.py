@@ -26,7 +26,8 @@ from .config_loader import load_workflow_config
 from .mcp import ensure_mcp_for_agents
 from .platform_util import platform_info, platform_label, resolve_prd_path
 from . import settings_service
-from .artifact_insights import build_task_insights, set_test_cases_approval
+from .artifact_insights import build_task_insights, resolve_task_docs_path, set_test_cases_approval
+from .requirement_dir import resolve_docs_path
 from .run_control import (
     RunCancelled,
     kill_active_processes,
@@ -34,12 +35,6 @@ from .run_control import (
     set_progress_callback,
 )
 from .run_events import EVENT_BUS
-from .project_pack import (
-    MAX_PROJECT_IMPORT_BYTES,
-    build_project_export_zip,
-    parse_project_import_zip,
-    write_project_pack_files,
-)
 from .ruleset_pack import (
     build_export_zip,
     copy_rule_files,
@@ -1121,6 +1116,76 @@ class WebApp:
         insights["task_name"] = task.get("task_name") or ""
         return insights
 
+    def _task_docs_path(self, project_id: str, task_id: str) -> Path:
+        """任务对应的产物目录（与 insights 同一套推导规则）。"""
+        binding = self.state.get_binding(project_id)
+        task = next(
+            (item for item in self.state.list_tasks(project_id) if item.get("task_id") == task_id),
+            None,
+        )
+        if task is None:
+            raise KeyError(f"Unknown task_id: {task_id}")
+
+        run_docs_dir: str | None = None
+        last_run_id = str(task.get("last_run_id") or "").strip()
+        if last_run_id:
+            try:
+                result = self.state.get_run(last_run_id).result or {}
+                run_docs_dir = str(result.get("docs_dir") or "").strip() or None
+            except KeyError:
+                run_docs_dir = None
+
+        app_root = Path(binding.app_root).expanduser().resolve()
+        return resolve_task_docs_path(
+            app_root,
+            docs_base=binding.docs_dir or "docs",
+            task_name=str(task.get("task_name") or ""),
+            run_docs_dir=run_docs_dir,
+        ).resolve()
+
+    def _task_artifacts_summary(self, project_id: str, task_id: str) -> dict[str, Any]:
+        """任务产物概况：目录、是否存在、文件数。"""
+        docs_path = self._task_docs_path(project_id, task_id)
+        file_count = 0
+        if docs_path.is_dir():
+            file_count = sum(
+                1 for item in docs_path.rglob("*") if item.is_file() and not item.name.startswith(".")
+            )
+        return {
+            "docs_path": str(docs_path),
+            "exists": docs_path.is_dir(),
+            "file_count": file_count,
+            "has_artifacts": file_count > 0,
+        }
+
+    def _delete_task_artifacts(self, project_id: str, task_id: str) -> dict[str, Any]:
+        """删除任务产物目录。只允许删 docs 根目录下的子目录，避免误删整片 docs。"""
+        import shutil
+
+        binding = self.state.get_binding(project_id)
+        app_root = Path(binding.app_root).expanduser().resolve()
+        docs_root = resolve_docs_path(app_root, binding.docs_dir or "docs").resolve()
+        target = self._task_docs_path(project_id, task_id)
+
+        # 安全护栏：必须是 docs 根的真子目录
+        if target == docs_root or docs_root not in target.parents:
+            return {
+                "removed": False,
+                "reason": f"产物目录不在 docs 根内，已跳过: {target}",
+                "docs_path": str(target),
+            }
+        if not target.is_dir():
+            return {"removed": False, "reason": "产物目录不存在", "docs_path": str(target)}
+
+        file_count = sum(1 for item in target.rglob("*") if item.is_file())
+        shutil.rmtree(target, ignore_errors=True)
+        return {
+            "removed": not target.exists(),
+            "reason": "" if not target.exists() else "删除失败",
+            "docs_path": str(target),
+            "file_count": file_count,
+        }
+
     def _projects_for_rule_path(self, folder_path: str) -> list[dict[str, Any]]:
         target = str(Path(folder_path).expanduser().resolve())
         projects: list[dict[str, Any]] = []
@@ -1241,73 +1306,6 @@ class WebApp:
         safe_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in rule_set.name) or "ruleset"
         return data, f"{safe_name}.ruleset.zip"
 
-    def export_project_zip(
-        self,
-        project_id: str,
-        *,
-        include_runs: bool = False,
-        max_runs: int = 50,
-    ) -> tuple[bytes, str]:
-        """整包导出：项目绑定 + 任务 + 配置 + 可选 runs（默认不含 runs）。"""
-        binding = self.state.get_binding(project_id)
-        app_root = Path(binding.app_root).expanduser().resolve()
-        try:
-            rules_dir = self.state._resolve_binding_rules_dir(binding)
-        except (OSError, ValueError):
-            rules_dir = None
-        tasks = [
-            {
-                "task_name": t.get("task_name") or "",
-                "requirement_prd_path": t.get("requirement_prd_path") or "",
-                "requirement_text": t.get("requirement_text") or "",
-                "source_task_id": t.get("task_id") or "",
-                "last_run_id": t.get("last_run_id") or "",
-                "created_at": t.get("created_at") or "",
-                "updated_at": t.get("updated_at") or "",
-            }
-            for t in self.state.list_tasks(project_id)
-        ]
-        runs_payload: list[dict[str, Any]] = []
-        if include_runs:
-            for item in self.state.list_runs():
-                if item.get("project_id") != project_id:
-                    continue
-                try:
-                    run = self.state.get_run(str(item["run_id"]))
-                except KeyError:
-                    continue
-                runs_payload.append(self._enriched_run_dict(run))
-
-        data = build_project_export_zip(
-            project=binding.to_dict(),
-            tasks=tasks,
-            runs=runs_payload,
-            app_root=app_root,
-            rules_dir=rules_dir,
-            include_runs=include_runs,
-            max_runs=max_runs,
-        )
-        safe_name = (
-            "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in binding.name)
-            or "project"
-        )
-        return data, f"{safe_name}.project.zip"
-
-    @staticmethod
-    def _read_body_limited(
-        handler: BaseHTTPRequestHandler,
-        *,
-        max_bytes: int,
-    ) -> bytes:
-        length = int(handler.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
-            raise ValueError("Content-Length is required")
-        if length > max_bytes:
-            raise ValueError(
-                f"上传过大（{length} bytes），上限 {max_bytes // (1024 * 1024)}MB"
-            )
-        return handler.rfile.read(length)
-
     def delete_project(self, project_id: str) -> dict[str, Any]:
         """删除项目绑定/任务/runs，并清理 runtime 磁盘目录。"""
         import shutil
@@ -1319,170 +1317,6 @@ class WebApp:
             shutil.rmtree(runtime, ignore_errors=True)
             cleaned = not runtime.exists()
         return {"deleted": project_id, "runtime_cleaned": cleaned}
-
-    def import_project_zip(
-        self,
-        *,
-        zip_bytes: bytes,
-        app_root: str,
-        name: str = "",
-        create_app_root: bool = False,
-        include_runs: bool = False,
-        max_runs: int = 20,
-    ) -> dict[str, Any]:
-        """整包导入：写入目标 app_root 配置，新建项目绑定/任务/可选 runs。"""
-        if not zip_bytes:
-            raise ValueError("zip body is empty")
-        if len(zip_bytes) > MAX_PROJECT_IMPORT_BYTES:
-            raise ValueError(
-                f"zip 过大（{len(zip_bytes)} bytes），上限 "
-                f"{MAX_PROJECT_IMPORT_BYTES // (1024 * 1024)}MB"
-            )
-        app_root_raw = str(app_root or "").strip()
-        if not app_root_raw:
-            raise ValueError("app_root is required")
-        app_root_path = Path(app_root_raw).expanduser().resolve()
-        if not app_root_path.exists():
-            if create_app_root:
-                app_root_path.mkdir(parents=True, exist_ok=True)
-            else:
-                raise ValueError(f"app_root 不存在: {app_root_path}")
-        if not app_root_path.is_dir():
-            raise ValueError(f"app_root 不是目录: {app_root_path}")
-
-        parsed = parse_project_import_zip(zip_bytes)
-        project_meta = parsed.get("project") or {}
-        resolved_name = str(name or project_meta.get("name") or app_root_path.name).strip()
-        docs_dir = str(project_meta.get("docs_dir") or "docs").strip() or "docs"
-        ai_rules_dir = str(project_meta.get("ai_rules_dir") or "ai-rules").strip() or "ai-rules"
-        node_rules = project_meta.get("node_rules") or {}
-        if not isinstance(node_rules, dict):
-            node_rules = {}
-
-        # 有 extra_rules 时统一落到 config/ai-rules
-        files = parsed.get("files") or {}
-        has_extra = any(str(k).startswith("extra_rules/") for k in files)
-        if has_extra:
-            ai_rules_dir = "ai-rules"
-
-        written = write_project_pack_files(app_root_path, files)
-
-        binding = self.state.create_binding(
-            name=resolved_name,
-            app_root=str(app_root_path),
-            docs_dir=docs_dir,
-            ai_rules_dir=ai_rules_dir,
-        )
-        project_id = str(binding["project_id"])
-        if node_rules:
-            binding = self.state.update_rules(
-                project_id,
-                ai_rules_dir=ai_rules_dir,
-                node_rules={
-                    str(k): [str(x) for x in (v if isinstance(v, list) else [])]
-                    for k, v in node_rules.items()
-                },
-            )
-
-        # 同步模板缺口（不覆盖已写入文件）
-        try:
-            self._sync_app_sdd_config(self.state.get_binding(project_id))
-        except Exception:  # noqa: BLE001
-            pass
-
-        task_id_map: dict[str, str] = {}
-        imported_tasks: list[dict[str, Any]] = []
-        for raw_task in parsed.get("tasks") or []:
-            created = self.state.create_task(
-                project_id,
-                {
-                    "task_name": str(raw_task.get("task_name") or "导入任务").strip()
-                    or "导入任务",
-                    "requirement_prd_path": str(
-                        raw_task.get("requirement_prd_path") or ""
-                    ),
-                    "requirement_text": str(raw_task.get("requirement_text") or ""),
-                },
-            )
-            source_id = str(raw_task.get("source_task_id") or "").strip()
-            if source_id:
-                task_id_map[source_id] = str(created["task_id"])
-            imported_tasks.append(created)
-
-        imported_runs = 0
-        run_id_map: dict[str, str] = {}
-        if include_runs:
-            runs_src = list(parsed.get("runs") or [])[: max(0, max_runs)]
-            for raw_run in runs_src:
-                old_run_id = str(raw_run.get("run_id") or "").strip()
-                old_task_id = str(raw_run.get("task_id") or "").strip()
-                new_task_id = task_id_map.get(old_task_id, "")
-                new_run = WorkflowRun(
-                    run_id=uuid.uuid4().hex,
-                    project_id=project_id,
-                    task_id=new_task_id,
-                    status=str(raw_run.get("status") or "completed"),
-                    requirement=str(raw_run.get("requirement") or ""),
-                    requirement_path=str(
-                        raw_run.get("requirement_path")
-                        or raw_run.get("requirement_prd_path")
-                        or ""
-                    ),
-                    requirement_name=str(raw_run.get("requirement_name") or ""),
-                    tool=str(raw_run.get("tool") or self.state.get_default_tool()),
-                    skip_clarification=bool(raw_run.get("skip_clarification", True)),
-                    auto=bool(raw_run.get("auto", False)),
-                    fresh=bool(raw_run.get("fresh", False)),
-                    headless_all_nodes=bool(raw_run.get("headless_all_nodes", True)),
-                    skip_mcp_setup=bool(raw_run.get("skip_mcp_setup", False)),
-                    resume_from_node=str(raw_run.get("resume_from_node") or ""),
-                    single_node=bool(raw_run.get("single_node", False)),
-                    docs_dir=str(raw_run.get("docs_dir") or docs_dir),
-                    started_at=str(
-                        raw_run.get("started_at")
-                        or datetime.now().isoformat(timespec="seconds")
-                    ),
-                    updated_at=str(
-                        raw_run.get("updated_at")
-                        or datetime.now().isoformat(timespec="seconds")
-                    ),
-                    ended_at=str(raw_run.get("ended_at") or ""),
-                    result=raw_run.get("result")
-                    if isinstance(raw_run.get("result"), dict)
-                    else None,
-                    error=str(raw_run.get("error") or ""),
-                    logs=[str(x) for x in (raw_run.get("logs") or [])],
-                )
-                # 导入的历史 run 不应处于 running
-                if new_run.status in {"queued", "running", "cancelling"}:
-                    new_run.status = "cancelled"
-                    new_run.error = new_run.error or "imported while active; marked cancelled"
-                self.state.create_run(new_run)
-                if old_run_id:
-                    run_id_map[old_run_id] = new_run.run_id
-                imported_runs += 1
-
-            # 回填 task.last_run_id
-            for raw_task in parsed.get("tasks") or []:
-                source_id = str(raw_task.get("source_task_id") or "").strip()
-                old_last = str(raw_task.get("last_run_id") or "").strip()
-                new_task_id = task_id_map.get(source_id)
-                new_run_id = run_id_map.get(old_last)
-                if new_task_id and new_run_id:
-                    self.state.set_task_last_run(project_id, new_task_id, new_run_id)
-
-        return {
-            "project": self.state.get_binding(project_id).to_dict(),
-            "tasks": imported_tasks,
-            "written": written,
-            "file_count": len(written),
-            "task_count": len(imported_tasks),
-            "run_count": imported_runs,
-            "include_runs": bool(include_runs),
-            "zip_bytes": len(zip_bytes),
-            "max_zip_bytes": MAX_PROJECT_IMPORT_BYTES,
-            "manifest": parsed.get("manifest") or {},
-        }
 
     def export_run_zip(self, run_id: str) -> tuple[bytes, str]:
         """打包 run 元数据、日志、timeline 与可读产物，便于排查/交接。"""
@@ -3810,39 +3644,21 @@ class WebApp:
                 )
                 return
 
-            if len(parts) == 4 and parts[3] == "export":
-                # 默认不含 runs，显式 include_runs=1 才打包历史
-                include_runs = str((query.get("include_runs") or ["0"])[0]).strip() in {
-                    "1",
-                    "true",
-                    "yes",
-                }
-                max_runs_raw = str((query.get("max_runs") or ["50"])[0]).strip()
-                try:
-                    max_runs = max(0, min(200, int(max_runs_raw)))
-                except ValueError:
-                    max_runs = 50
-                data, filename = self.export_project_zip(
-                    project_id,
-                    include_runs=include_runs,
-                    max_runs=max_runs,
-                )
-                self._send_bytes(
-                    handler,
-                    HTTPStatus.OK,
-                    data,
-                    "application/zip",
-                    cache_control="no-store",
-                    filename=filename,
-                )
-                return
-
             if len(parts) == 6 and parts[3] == "tasks" and parts[5] == "insights":
                 task_id = parts[4]
                 self._send_json(
                     handler,
                     HTTPStatus.OK,
                     self._task_insights(project_id, task_id),
+                )
+                return
+
+            if len(parts) == 6 and parts[3] == "tasks" and parts[5] == "artifacts":
+                task_id = parts[4]
+                self._send_json(
+                    handler,
+                    HTTPStatus.OK,
+                    self._task_artifacts_summary(project_id, task_id),
                 )
                 return
 
@@ -4110,53 +3926,6 @@ class WebApp:
             self._send_json(handler, HTTPStatus.CREATED, created)
             return
 
-        if route == "/api/projects/import":
-            # 优先：原始 zip body（Content-Type: application/zip），query 传元数据
-            # 兼容：JSON + zip_base64（仍受大小上限约束）
-            content_type = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            query = parse_qs(urlparse(handler.path).query)
-            if content_type in {"application/zip", "application/octet-stream"} or (
-                content_type == "" and (query.get("app_root") or [""])[0]
-            ):
-                zip_bytes = self._read_body_limited(
-                    handler, max_bytes=MAX_PROJECT_IMPORT_BYTES
-                )
-                imported = self.import_project_zip(
-                    zip_bytes=zip_bytes,
-                    app_root=str((query.get("app_root") or [""])[0]).strip(),
-                    name=str((query.get("name") or [""])[0]).strip(),
-                    create_app_root=str((query.get("create_app_root") or ["0"])[0]).strip()
-                    in {"1", "true", "yes"},
-                    include_runs=str((query.get("include_runs") or ["0"])[0]).strip()
-                    in {"1", "true", "yes"},
-                    max_runs=int(str((query.get("max_runs") or ["20"])[0]).strip() or "20"),
-                )
-            else:
-                payload = self._read_json_body(handler)
-                import base64
-
-                zip_b64 = str(payload.get("zip_base64") or "").strip()
-                if not zip_b64:
-                    raise ValueError(
-                        "请使用 application/zip 直传，或提供 zip_base64（不推荐）"
-                    )
-                zip_bytes = base64.b64decode(zip_b64)
-                if len(zip_bytes) > MAX_PROJECT_IMPORT_BYTES:
-                    raise ValueError(
-                        f"zip 解码后过大，上限 "
-                        f"{MAX_PROJECT_IMPORT_BYTES // (1024 * 1024)}MB"
-                    )
-                imported = self.import_project_zip(
-                    zip_bytes=zip_bytes,
-                    app_root=str(payload.get("app_root") or ""),
-                    name=str(payload.get("name") or ""),
-                    create_app_root=bool(payload.get("create_app_root", False)),
-                    include_runs=bool(payload.get("include_runs", False)),
-                    max_runs=int(payload.get("max_runs") or 20),
-                )
-            self._send_json(handler, HTTPStatus.CREATED, imported)
-            return
-
         parts = [segment for segment in route.split("/") if segment]
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "projects":
             project_id = parts[2]
@@ -4328,8 +4097,22 @@ class WebApp:
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "projects" and parts[3] == "tasks":
             project_id = parts[2]
             task_id = parts[4]
+            # 产物默认保留；显式 delete_artifacts=1 才连同产物目录一起删
+            query = parse_qs(parsed.query)
+            delete_artifacts = str((query.get("delete_artifacts") or ["0"])[0]).strip() in {
+                "1",
+                "true",
+                "yes",
+            }
+            artifacts: dict[str, Any] = {"removed": False, "reason": "未请求删除产物"}
+            if delete_artifacts:
+                # 必须在删任务记录前取路径（delete_task 后任务就查不到了）
+                artifacts = self._delete_task_artifacts(project_id, task_id)
             self.state.delete_task(project_id, task_id)
-            self._send_json(handler, HTTPStatus.OK, {"deleted": task_id})
+            payload: dict[str, Any] = {"deleted": task_id, "artifacts": artifacts}
+            if artifacts.get("removed"):
+                payload["artifacts_deleted"] = True
+            self._send_json(handler, HTTPStatus.OK, payload)
             return
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "projects":

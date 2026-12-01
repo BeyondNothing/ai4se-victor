@@ -47,7 +47,6 @@ const activeTab = ref('config');
 
 const prdPickerOpen = ref(false);
 const projectRootPickerOpen = ref(false);
-const importRootPickerOpen = ref(false);
 
 /** 历史表格：仅 body 滚动，分页钉在底部（不进外层滚动条） */
 const historyTableWrapRef = ref<HTMLElement | null>(null);
@@ -135,9 +134,9 @@ const {
   compareWithLastSuccess,
   copyManualCommand,
   deleteProject,
+  deleteTask,
   openCompareDiff,
   editingProject,
-  exportSelectedProject,
   exportSelectedRun,
   fixProjectHealth,
   flags,
@@ -151,11 +150,6 @@ const {
   historyTaskOptions,
   loading,
   loadSidebarArtifact,
-  onProjectImportFile,
-  openProjectImportModal,
-  projectImportForm,
-  projectImportOpen,
-  submitProjectImport,
   logActiveKeys,
   logFilter,
   logGroups,
@@ -408,35 +402,6 @@ async function onViewRun(runId: string) {
                   <IconifyIcon icon="lucide:plus" class="size-3.5" />
                 </Button>
               </Tooltip>
-              <Tooltip title="导入整包">
-                <Button size="small" type="text" @click="openProjectImportModal">
-                  <IconifyIcon icon="lucide:upload" class="size-3.5" />
-                </Button>
-              </Tooltip>
-              <Tooltip
-                :title="
-                  projectImportForm.include_runs_export
-                    ? '导出整包（含 runs）'
-                    : '导出整包（不含 runs，体积更小）'
-                "
-              >
-                <Button
-                  :disabled="!selectedProjectId"
-                  :loading="loading"
-                  size="small"
-                  type="text"
-                  @click="exportSelectedProject"
-                >
-                  <IconifyIcon icon="lucide:download" class="size-3.5" />
-                </Button>
-              </Tooltip>
-              <Tooltip title="导出时是否包含 runs">
-                <Switch
-                  v-model:checked="projectImportForm.include_runs_export"
-                  :disabled="!selectedProjectId"
-                  size="small"
-                />
-              </Tooltip>
               <Tooltip title="编辑">
                 <Button
                   :disabled="!selectedProjectId"
@@ -529,7 +494,7 @@ async function onViewRun(runId: string) {
               :class="
                 t.task_id === selectedTaskId ? 'nav-item--active' : 'hover:bg-muted/40'
               "
-              class="nav-item flex cursor-pointer items-center justify-between gap-1 rounded px-2 py-1.5 text-sm transition-colors"
+              class="nav-item group flex cursor-pointer items-center justify-between gap-1 rounded px-2 py-1.5 text-sm transition-colors"
               @click="selectTask(t.task_id)"
             >
               <span class="min-w-0 truncate">{{ t.task_name }}</span>
@@ -553,6 +518,17 @@ async function onViewRun(runId: string) {
                           : 'default'
                   "
                 />
+                <Tooltip title="删除任务">
+                  <Button
+                    class="task-item__delete"
+                    danger
+                    size="small"
+                    type="text"
+                    @click.stop="deleteTask(t.task_id)"
+                  >
+                    <IconifyIcon icon="lucide:trash-2" class="size-3.5" />
+                  </Button>
+                </Tooltip>
               </div>
             </div>
             <Empty
@@ -1497,67 +1473,6 @@ async function onViewRun(runId: string) {
       </Form>
     </Modal>
 
-    <Modal
-      v-model:open="projectImportOpen"
-      :confirm-loading="loading"
-      ok-text="导入"
-      title="导入项目整包"
-      width="560px"
-      @ok="submitProjectImport"
-    >
-      <Form layout="vertical">
-        <Form.Item label="项目包 (.project.zip)" required>
-          <input
-            accept=".zip,application/zip"
-            type="file"
-            @change="
-              async (e) => {
-                const input = e.target as HTMLInputElement;
-                const file = input.files?.[0];
-                if (file) await onProjectImportFile(file);
-              }
-            "
-          />
-          <div v-if="projectImportForm.file_name" class="mt-1 text-xs opacity-50">
-            {{ projectImportForm.file_name }}
-          </div>
-        </Form.Item>
-        <Form.Item label="项目名称">
-          <Input v-model:value="projectImportForm.name" placeholder="默认用包内名称" />
-        </Form.Item>
-        <Form.Item label="目标根目录 (app_root)" required>
-          <Input.Group compact>
-            <Input
-              v-model:value="projectImportForm.app_root"
-              placeholder="绝对路径，配置会写入此目录"
-              style="width: calc(100% - 72px)"
-            />
-            <Button @click="importRootPickerOpen = true">
-              <IconifyIcon icon="lucide:folder-open" />
-            </Button>
-          </Input.Group>
-        </Form.Item>
-        <Form.Item label="选项">
-          <div class="flex flex-col gap-2">
-            <label class="flex items-center gap-2 text-sm">
-              <Switch v-model:checked="projectImportForm.create_app_root" size="small" />
-              目录不存在时自动创建
-            </label>
-            <label class="flex items-center gap-2 text-sm">
-              <Switch v-model:checked="projectImportForm.include_runs" size="small" />
-              导入历史 runs（默认关，省磁盘）
-            </label>
-          </div>
-        </Form.Item>
-        <Alert
-          show-icon
-          type="info"
-          message="整包内容 · 上限 50MB"
-          description="直传 zip（不再 base64）。含项目绑定、任务、配置、规则；runs 默认不导入。导入会新建 id，不覆盖现有绑定。"
-        />
-      </Form>
-    </Modal>
-
     <PathPickerModal
       v-model:open="prdPickerOpen"
       :initial-path="prdPickerInitial"
@@ -1571,18 +1486,6 @@ async function onViewRun(runId: string) {
       mode="dir"
       title="选择项目根目录"
       @select="onProjectRootPicked"
-    />
-    <PathPickerModal
-      v-model:open="importRootPickerOpen"
-      :initial-path="projectImportForm.app_root"
-      mode="dir"
-      title="选择导入目标根目录"
-      @select="
-        (path) => {
-          projectImportForm.app_root = path;
-          importRootPickerOpen = false;
-        }
-      "
     />
     <PathPickerModal
       v-model:open="ruleDirPickerOpen"
@@ -1762,6 +1665,17 @@ async function onViewRun(runId: string) {
 .nav-item--active {
   background: hsl(var(--primary) / 0.12);
   color: hsl(var(--primary));
+}
+
+/* 任务项删除按钮：默认隐藏，hover 或选中时才出现，避免列表过于杂乱 */
+.task-item__delete {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.nav-item:hover .task-item__delete,
+.nav-item--active .task-item__delete {
+  opacity: 1;
 }
 
 .nav-panel {

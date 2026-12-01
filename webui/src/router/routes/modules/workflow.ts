@@ -44,6 +44,16 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    name: 'WorkflowGuide',
+    path: '/guide',
+    component: () => import('#/views/workflow/guide/index.vue'),
+    meta: {
+      icon: 'lucide:book-open-text',
+      order: 5,
+      title: $t('page.workflow.guide'),
+    },
+  },
+  {
     name: 'WorkflowWorkbench',
     path: '/workbench',
     component: () => import('#/views/workflow/workbench/index.vue'),

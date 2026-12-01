@@ -13,11 +13,12 @@
     "workspace": "Workspace"
   },
   "workflow": {
-    "title": "Victor Console",
-    "workbench": "Victor Console",
+    "title": "AI4SE Victor",
+    "workbench": "Console",
     "ruleDirs": "Rule Directories",
     "metrics": "Run Metrics",
     "settings": "System Settings",
-    "board": "Task Board"
+    "board": "Task Board",
+    "guide": "Guide"
   }
 }

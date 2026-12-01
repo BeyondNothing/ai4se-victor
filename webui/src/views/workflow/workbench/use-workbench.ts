@@ -1,5 +1,6 @@
 import {
   computed,
+  h,
   nextTick,
   onMounted,
   onUnmounted,
@@ -40,6 +41,9 @@ function prefsKey(projectId: string) {
 }
 
 const LAST_PROJECT_KEY = 'ai-loop:workbench:last-project';
+
+/** 本次会话是否已自动引导到说明页（避免来回跳转死循环） */
+const GUIDE_FLAG = 'victor:guided-to-guide';
 
 function readLastProjectId(): string {
   if (typeof localStorage === 'undefined') return '';
@@ -123,17 +127,6 @@ export function useWorkbench() {
 
   const taskModalOpen = ref(false);
   const taskNameInput = ref('');
-  const projectImportOpen = ref(false);
-  const projectImportFile = ref<File | null>(null);
-  const projectImportForm = reactive({
-    name: '',
-    app_root: '',
-    create_app_root: true,
-    include_runs: false,
-    include_runs_export: false,
-    file_name: '',
-  });
-  const MAX_PROJECT_IMPORT_MB = 50;
   const loading = ref(false);
   const systemInfo = ref<SystemInfo | null>(null);
   const defaultTool = ref('omp');
@@ -221,11 +214,14 @@ export function useWorkbench() {
   const projectRuns = computed(() => {
     let list = runs.value.filter((r) => r.project_id === selectedProjectId.value);
     if (historyTaskFilter.value) {
+      const taskName = tasks.value.find(
+        (t) => t.task_id === historyTaskFilter.value,
+      )?.task_name;
       list = list.filter(
         (r) =>
           r.task_id === historyTaskFilter.value ||
-          r.requirement_name ===
-            tasks.value.find((t) => t.task_id === historyTaskFilter.value)?.task_name,
+          // 仅兼容无归属的旧 run，避免同名任务互相串
+          (!r.task_id && Boolean(taskName) && r.requirement_name === taskName),
       );
     }
     return list;
@@ -552,8 +548,10 @@ export function useWorkbench() {
       runs.value = [payload, ...runs.value];
     }
     if (selectedRun.value?.run_id === payload.run_id) {
+      // 当前正在看的 run：直接合并最新数据
       selectedRun.value = { ...selectedRun.value, ...payload };
-    } else {
+    } else if (!selectedRun.value) {
+      // 之前没有任何选中项才尝试补齐，避免别任务的事件把视图抢走
       syncSelectedRun();
     }
     const fromActive = ['queued', 'running', 'cancelling'].includes(prevStatus);
@@ -621,23 +619,27 @@ export function useWorkbench() {
     }
 
     const task = tasks.value.find((t) => t.task_id === selectedTaskId.value);
-    if (task?.last_run_id) {
-      const hit = runs.value.find((r) => r.run_id === task.last_run_id);
-      if (hit) {
-        selectedRun.value = hit;
-        return;
-      }
+    if (!task) {
+      selectedRun.value = null;
+      return;
     }
-    if (task) {
-      const hit = runs.value.find(
+
+    // 只认 task_id 归属，绝不按任务名猜测 —— 同名任务会互相串日志
+    const ownRuns = runs.value.filter((r) => r.task_id === task.task_id);
+    if (ownRuns.length) {
+      selectedRun.value =
+        ownRuns.find((r) => r.run_id === task.last_run_id) || ownRuns[0] || null;
+      return;
+    }
+
+    // 兼容历史数据：只有「没人认领」的旧 run 才按名称兜底
+    selectedRun.value =
+      runs.value.find(
         (r) =>
+          !r.task_id &&
           r.project_id === selectedProjectId.value &&
           r.requirement_name === task.task_name,
-      );
-      selectedRun.value = hit || null;
-    } else {
-      selectedRun.value = null;
-    }
+      ) || null;
   }
 
   function taskRunStatus(task: TaskItem) {
@@ -769,14 +771,15 @@ export function useWorkbench() {
     }
     selectedRun.value = hit;
 
-    // 联动左侧任务，但不覆盖刚选中的 run
-    const matched =
-      (hit.task_id && tasks.value.find((t) => t.task_id === hit.task_id)) ||
-      tasks.value.find(
-        (t) =>
-          t.task_name === hit.requirement_name &&
-          (!hit.project_id || selectedProjectId.value === hit.project_id),
-      );
+    // 联动左侧任务：只按 task_id，不按任务名猜（同名任务会串）
+    const matched = hit.task_id
+      ? tasks.value.find((t) => t.task_id === hit.task_id)
+      : tasks.value.find(
+          (t) =>
+            !hit.task_id &&
+            t.task_name === hit.requirement_name &&
+            (!hit.project_id || selectedProjectId.value === hit.project_id),
+        );
 
     if (matched) {
       selectedTaskId.value = matched.task_id;
@@ -904,93 +907,6 @@ export function useWorkbench() {
     });
   }
 
-  async function exportSelectedProject() {
-    if (!selectedProjectId.value) return message.warning('请先选择项目');
-    loading.value = true;
-    try {
-      const { blob, filename } = await workflowApi.exportProject(
-        selectedProjectId.value,
-        { include_runs: projectImportForm.include_runs_export },
-      );
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
-      message.success(
-        `已导出整包 ${filename}${
-          projectImportForm.include_runs_export ? '（含 runs）' : '（不含 runs）'
-        }`,
-      );
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      loading.value = false;
-    }
-  }
-
-  function openProjectImportModal() {
-    projectImportForm.name = '';
-    projectImportForm.app_root = '';
-    projectImportForm.create_app_root = true;
-    projectImportForm.include_runs = false;
-    projectImportForm.file_name = '';
-    projectImportFile.value = null;
-    projectImportOpen.value = true;
-  }
-
-  async function onProjectImportFile(file: File) {
-    const maxBytes = MAX_PROJECT_IMPORT_MB * 1024 * 1024;
-    if (file.size > maxBytes) {
-      message.error(`文件过大（>${MAX_PROJECT_IMPORT_MB}MB），请去掉 runs 后重新导出再导入`);
-      projectImportFile.value = null;
-      projectImportForm.file_name = '';
-      return;
-    }
-    projectImportFile.value = file;
-    projectImportForm.file_name = file.name;
-    if (!projectImportForm.name) {
-      projectImportForm.name = file.name
-        .replace(/\.zip$/i, '')
-        .replace(/\.project$/i, '');
-    }
-  }
-
-  async function submitProjectImport() {
-    if (!projectImportFile.value) {
-      message.warning('请选择项目包 zip');
-      return;
-    }
-    if (!projectImportForm.app_root.trim()) {
-      message.warning('请填写目标 app_root');
-      return;
-    }
-    loading.value = true;
-    try {
-      const data = await workflowApi.importProject({
-        file: projectImportFile.value,
-        app_root: projectImportForm.app_root.trim(),
-        name: projectImportForm.name.trim() || undefined,
-        create_app_root: projectImportForm.create_app_root,
-        include_runs: projectImportForm.include_runs,
-        max_runs: 20,
-      });
-      projectImportOpen.value = false;
-      await loadProjects();
-      if (data.project?.project_id) {
-        await selectProject(data.project.project_id);
-      }
-      message.success(
-        `已导入项目：任务 ${data.task_count} · runs ${data.run_count} · 文件 ${data.file_count}`,
-      );
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      loading.value = false;
-    }
-  }
-
   async function submitTask() {
     const name = taskNameInput.value.trim();
     if (!name) return message.warning('请输入任务名称');
@@ -1006,18 +922,82 @@ export function useWorkbench() {
     if (created) selectTask(created.task_id);
   }
 
+  /** 删除任务：有产物时二次确认是否连产物一起删。 */
   async function deleteTask(taskId: string) {
+    if (!selectedProjectId.value) return;
+    const task = tasks.value.find((t) => t.task_id === taskId);
+    const taskName = task?.task_name || '该任务';
+
+    let artifacts: Awaited<ReturnType<typeof workflowApi.getTaskArtifacts>> | null = null;
+    try {
+      artifacts = await workflowApi.getTaskArtifacts(selectedProjectId.value, taskId);
+    } catch {
+      artifacts = null; // 查不到就当没有产物，走普通确认
+    }
+
     Modal.confirm({
-      title: '确认删除任务？',
+      title: `确认删除任务「${taskName}」？`,
+      content: artifacts?.has_artifacts
+        ? `任务记录将被删除。产物目录下还有 ${artifacts.file_count} 个文件。`
+        : '任务记录将被删除。',
+      okText: '删除任务',
+      okType: 'danger',
       onOk: async () => {
-        await workflowApi.deleteTask(selectedProjectId.value, taskId);
-        if (selectedTaskId.value === taskId) {
-          selectedTaskId.value = '';
-          selectedRun.value = null;
+        if (!artifacts?.has_artifacts) {
+          await workflowApi.deleteTask(selectedProjectId.value, taskId);
+          finishTaskDeletion(taskId);
+          message.success('已删除任务');
+          return;
         }
-        await loadTasks();
+        // 有产物：再问一次要不要一起删
+        const deleteArtifacts = await confirmDeleteArtifacts(artifacts);
+        const res = await workflowApi.deleteTask(selectedProjectId.value, taskId, {
+          delete_artifacts: deleteArtifacts,
+        });
+        finishTaskDeletion(taskId);
+        if (res.artifacts?.removed) {
+          message.success(`已删除任务与 ${res.artifacts.file_count ?? 0} 个产物文件`);
+        } else if (deleteArtifacts) {
+          message.warning(`任务已删除，但产物未删除：${res.artifacts?.reason || '未知原因'}`);
+        } else {
+          message.success('已删除任务，产物已保留');
+        }
       },
     });
+  }
+
+  /** 第二次确认：是否删除产物。关掉弹窗视为保留产物。 */
+  function confirmDeleteArtifacts(
+    artifacts: Awaited<ReturnType<typeof workflowApi.getTaskArtifacts>>,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      let decided = false;
+      const settle = (value: boolean) => {
+        if (decided) return;
+        decided = true;
+        resolve(value);
+      };
+      Modal.confirm({
+        title: '是否同时删除产物？',
+        content: h('div', { class: 'flex flex-col gap-2 text-sm' }, [
+          h('div', `产物目录：${artifacts.docs_path}`),
+          h('div', { class: 'opacity-60' }, `共 ${artifacts.file_count} 个文件，删除后不可恢复。`),
+        ]),
+        okText: '一并删除产物',
+        okType: 'danger',
+        cancelText: '保留产物',
+        onOk: () => settle(true),
+        onCancel: () => settle(false),
+      });
+    });
+  }
+
+  function finishTaskDeletion(taskId: string) {
+    if (selectedTaskId.value === taskId) {
+      selectedTaskId.value = '';
+      selectedRun.value = null;
+    }
+    void loadTasks();
   }
 
   async function cloneTask(taskId: string) {
@@ -1642,6 +1622,20 @@ export function useWorkbench() {
 
   onMounted(async () => {
     await Promise.all([loadSystemInfo(), loadNodes(), loadProjects(), loadRuleSets()]);
+    // 一个项目都没有：首次进入引导到系统说明页。
+    // 用 sessionStorage 记住"已引导过"，避免用户从说明页点回操作台时再次被踢回去。
+    if (!projects.value.length) {
+      const guided = sessionStorage.getItem(GUIDE_FLAG) === '1';
+      if (!guided) {
+        sessionStorage.setItem(GUIDE_FLAG, '1');
+        void router.replace('/guide');
+      }
+      return;
+    }
+    // 说明页「新建项目开始」会带 new=1 进来
+    if (readQueryParam('new') === '1') {
+      openProjectModal();
+    }
     if (selectedProjectId.value) connectRunEvents();
     // SSE 为主；慢轮询兜底 + 刷新 insights
     pollTimer = window.setInterval(async () => {
@@ -1709,17 +1703,11 @@ export function useWorkbench() {
     previewArtifact,
     applyRuleDirToProject,
     onRuleDirPicked,
-    onProjectImportFile,
-    openProjectImportModal,
     openProjectModal,
     projectForm,
     projectHealth,
-    projectImportForm,
-    projectImportOpen,
     projectModalOpen,
     projectRuns,
-    exportSelectedProject,
-    submitProjectImport,
     projects,
     qaBadge,
     refreshAll,
